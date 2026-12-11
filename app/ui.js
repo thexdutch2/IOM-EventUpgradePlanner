@@ -511,7 +511,7 @@
       fr.events.map(e => '<li>' + fmtH(e.h) + ': ' + esc(e.text) + '</li>').join('') + '</ul>' + buysSummary(fr) + '</details>';
     const gemSet = { none: 'Gems: not spending any.', min: 'Gems: minimum for your goal.', all: 'Gems: buying every gem upgrade.', custom: 'Gems: up to ' + int(+st.gemCustom || 0) + ' gems.' }[st.gems] || '';
     const gemDetail = gl.replace(/^Not spending gems\. ?/, '').replace(/^Buying every gem upgrade: /, '').replace(/^spending up to \d[\d,]*; /, '');
-    h += '<ul class="list small fcb"><li>' + gemSet + (gemDetail ? ' ' + gemDetail.charAt(0).toUpperCase() + gemDetail.slice(1) : '') + '</li><li>Playing live ' + st.liveHours + ' h a day, checking in every ' + st.checkInH + ' h.</li>' +  (fr && fr.snowAuto ? '<li>Snowflakes (Automatic): ' + (fr.snowPlan === 'passives' ? 'passives first, which finishes clearly higher from here.' : !highest ? 'fastest to your goal.' : fr.snowWhy === 'rewards' ? 'fastest plan, since passives first would reach fewer rewards.' : fr.snowWhy === 'margin' ? 'fastest plan. Passives first would finish only about ' + fr.snowGap + ' waves higher, with all rewards later.' : 'fastest plan, which finishes as high or higher from here.') + '</li>' : '') + '</ul></div>';
+    h += '<ul class="list small fcb"><li>' + gemSet + (gemDetail ? ' ' + gemDetail.charAt(0).toUpperCase() + gemDetail.slice(1) : '') + '</li><li>' + esc(dayLine(st)) + '</li>' +  (fr && fr.snowAuto ? '<li>Snowflakes (Automatic): ' + (fr.snowPlan === 'passives' ? 'passives first, which finishes clearly higher from here.' : !highest ? 'fastest to your goal.' : fr.snowWhy === 'rewards' ? 'fastest plan, since passives first would reach fewer rewards.' : fr.snowWhy === 'margin' ? 'fastest plan. Passives first would finish only about ' + fr.snowGap + ' waves higher, with all rewards later.' : 'fastest plan, which finishes as high or higher from here.') + '</li>' : '') + '</ul></div>';
     return h;
   }
   function buysSummary(f) {
@@ -956,8 +956,21 @@
     return '<label for="' + pre + '-fd"><span>Founder account' + hlp('founder') + '</span><select id="' + pre + '-fd" data-s="founder"><option value="0"' + (S.settings.founder ? '' : ' selected') + '>No (12 h offline cap)</option><option value="1"' + (S.settings.founder ? ' selected' : '') + '>Yes (24 h offline cap)</option></select></label>';
   }
   function capNote(id) {
-    const cap = S.settings.founder ? 24 : 12, chk = +S.settings.checkInH || 6;
-    return '<p class="small livewarn" id="' + id + '" role="status"' + (chk > cap ? '' : ' hidden') + '>Offline progress stops after ' + cap + ' h away, so with check-ins every ' + (+chk.toFixed(1)) + ' h only ' + Math.round(cap / chk * 100) + '% of your time away counts. The forecast includes this.</p>';
+    const st = S.settings, cap = st.founder ? 24 : 12, share = Math.min(1, Math.max(0, (+st.liveHours || 0) / 24));
+    const k = EP.offlineFactor({ share, checkInH: +st.checkInH || 6, awayH: st.awayH == null ? APP.DAY_AWAY : +st.awayH, offlineCapH: cap });
+    return '<p class="small livewarn" id="' + id + '" role="status"' + (k < 0.995 ? '' : ' hidden') + '>Offline progress stops after ' + cap + ' h away, so only ' + Math.round(k * 100) + '% of your time with the game closed counts. The forecast includes this.</p>';
+  }
+  // Your typical day: a preset sets hours open, check-ins and the longest time away together; Custom shows the three boxes.
+  const hrs = v => (+(+v || 0).toFixed(1)) + ' h';
+  function dayLine(st) { return 'Open ' + hrs(st.liveHours) + ' a day, check in every ' + hrs(st.checkInH) + ', up to ' + hrs(st.awayH == null ? APP.DAY_AWAY : st.awayH) + ' away at a stretch.'; }
+  function dayFields(pre, note) {
+    const st = S.settings, cur = APP.DAYS.some(d => d[0] === st.dayPreset) ? st.dayPreset : 'custom';
+    const num = (id, key, label, help, min, max) => '<label for="' + pre + '-' + id + '"><span>' + label + hlp(help) + '</span><input id="' + pre + '-' + id + '" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-num="1" min="' + min + '" max="' + max + '" step="0.5" data-s="' + key + '" value="' + (st[key] == null ? APP.DAY_AWAY : st[key]) + '"></label>';
+    return '<label for="' + pre + '-day"><span>Your typical day' + hlp('day') + '</span><select id="' + pre + '-day" data-s="dayPreset">' +
+      APP.DAYS.map(([k, t]) => '<option value="' + k + '"' + (k === cur ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+      (cur !== 'custom' ? '<p class="small dim dayln">' + esc(dayLine(st)) + '</p>' :
+        num('live', 'liveHours', 'Hours the game is open per day', 'live', 0, 24) + num('chk', 'checkInH', 'Hours between check-ins', 'checkin', 0.5, 24) + num('away', 'awayH', 'Longest time away at once', 'away', 0, 24)) +
+      (note === false ? '' : founderField(pre) + capNote(pre + '-capn'));
   }
   const SNOW_PLANS = [['auto', 'Automatic (recommended)'], ['value', 'Fastest to Wave 500'], ['passives', 'Passives first, skip slow payback']];
   function snowSelect(id) {
@@ -1340,9 +1353,7 @@
       opts.map(([v, t]) => '<option value="' + v + '"' + (String(cur) === String(v) ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>';
     const play = '<div class="panel o1" id="playstyle"><h2>Playstyle</h2><div class="form inorder">' +
       sub('Play time') +
-      '<label for="s-live"><span>Hours the game is open per day' + hlp('live') + '</span><input id="s-live" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-num="1" min="0" max="24" step="0.5" data-s="liveHours" aria-describedby="s-livewarn" value="' + st.liveHours + '"></label>' +
-      '<label for="s-chk"><span>Hours between check-ins' + hlp('checkin') + '</span><input id="s-chk" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-num="1" min="0.5" step="0.5" data-s="checkInH" value="' + st.checkInH + '"></label>' +
-      liveWarn('s-livewarn', st.liveHours) + founderField('s') + capNote('s-capn') +
+      dayFields('s') +
       sub('While you watch') +
       sel('s-catch', 'catchByHand', 'Catch snowflakes by hand', 'catch', [['1', 'Yes'], ['0', 'No, Auto Catch only']], st.catchByHand ? '1' : '0') +
       sel('s-tap', 'tapNodes', 'Tap ore nodes', 'tap', [['1', 'Yes'], ['0', 'No, Auto Mine only']], st.tapNodes !== false ? '1' : '0') +
@@ -1366,7 +1377,7 @@
   }
   // A note under "Hours the game is open per day" above 16: the forecast keeps checking in and buying overnight too.
   const LIVE_WARN_AT = 16, LIVE_WARN = 'With the game open this long, the forecast also assumes you check in and buy upgrades around the clock, overnight too. If you sleep, expect progress to be a little slower.';
-  const liveWarn = (id, v) => '<p class="small livewarn" id="' + id + '" role="status"' + (+v > LIVE_WARN_AT ? '' : ' hidden') + '>' + LIVE_WARN + '</p>';   // its own full-width row, so the boxes beside it keep their size
+  const liveWarn = () => '';   // retired: the forecast now models the longest time away (Your typical day)   // its own full-width row, so the boxes beside it keep their size
   // ---------- guide: a short plain-language overview. The ? buttons around the planner open it at one topic.
   const hlp = id => S.setupDone ? '<button class="hlp" data-act="guide" data-id="' + id + '" aria-label="What is this? Open the guide" title="What is this?">?</button>' : '';
   // Help inside a flyout (Check in, corrupt, snowflake settings, tree node): the guide topic opens under the box it
@@ -1419,12 +1430,14 @@
       ['rewards', 'Rewards', '<p>The main-game rewards the event gives every few waves, for the normal and corrupted runs.</p><ul class="list"><li>Waves you\'ve reached are marked ✓, and the totals add up what you\'ve earned, world by world and across all worlds.</li><li>How much is shown is up to you: see Keep rewards a surprise.</li></ul><p>World 1 gets three rewards and Worlds 2, 3 and 4 one each, as in the game\'s list. In the corrupted run the game lists rewards up to Wave 250 at first, then shows later ones one at a time as you reach them. If you keep rewards a surprise, worlds you haven\'t unlocked are left out of the list and the totals.</p>'],
       ['reveal', 'Keep rewards a surprise', '<ul class="list"><li><b>Keep them a surprise, like the game</b>: shows only what the game would. Worlds past your highest unlocked one stay hidden, corrupted rewards stay hidden during the normal run (unless you choose to see them), and later corrupted rewards appear as you reach them.</li><li><b>Show me everything</b>: every reward of both runs, up front.</li></ul><p class="small dim">Set in Settings → Playstyle → Rewards tab.</p>']], 'rewards'],
     ['Settings tab', [
+      ['day', 'Your typical day', '<p>How your day with the game usually goes. Pick the closest one; it sets three numbers the forecast uses.</p><ul class="list"><li><b>Quick checks, closed overnight</b>: open 2 h a day, check in every 4 h, up to 10 h away.</li><li><b>A few sessions a day</b>: open 6 h, every 3 h, up to 8 h away.</li><li><b>Open most of the day</b>: open 16 h, every 1 h, up to 8 h away.</li><li><b>Always on (idle device)</b>: open all day, every 1 h, up to 8 h without checking in (sleep).</li><li><b>Custom</b>: enter your own numbers.</li></ul>'],
+      ['away', 'Longest time away at once', '<p>The longest stretch you usually go without checking in, like sleep or a work day.</p><ul class="list"><li>Refinery queues you fill by hand stop when they run out, and upgrades wait until you\'re back.</li><li>If the game is closed that long, offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders).</li></ul>'],
       ['live', 'Hours the game is open per day', '<p>How long the game runs each day, watched or not (overnight counts). Runs go further while it\'s open, so this also changes Wave Reach.</p><ul class="list"><li>Catching snowflakes and tapping ore by hand only happen while you watch, so answer those for the time you actually play.</li></ul>'],
-      ['checkin', 'Hours between check-ins', '<p>How often you stop by to smelt, craft and buy. The forecast checks in at this pace all day.</p><ul class="list"><li>Until a bar has auto refining, the smelter holds 20 bars, so long gaps waste ore.</li><li>Offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders), and the forecast counts that.</li><li>If you sleep, real progress will be a little slower than the forecast.</li></ul>'],
-      ['founder', 'Founder account', '<p>Founder accounts earn offline for up to <b>24 h</b>, others <b>12 h</b>. It only changes the forecast when your check-ins are further apart than that.</p>'],
+      ['checkin', 'Hours between check-ins', '<p>How often you stop by to smelt, craft and buy. The forecast checks in at this pace all day.</p><ul class="list"><li>Until a bar has auto refining, the smelter holds 20 bars, so long gaps waste ore.</li><li>Offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders), and the forecast counts that.</li><li>Set your longest time away separately (Your typical day → Custom).</li></ul>'],
+      ['founder', 'Founder account', '<p>Founder accounts earn offline for up to <b>24 h</b>, others <b>12 h</b>. It only changes the forecast when you\'re away longer than that at once.</p>'],
       ['gems', 'Gems', '<ul class="list"><li><b>Don\'t spend gems</b>: plan without gem upgrades.</li><li><b>Minimum for goal</b>: only as many gems as it takes to reach your goal in time (needs Wave 100 or Wave 500 as the goal).</li><li><b>All gem upgrades</b>: max every gem upgrade.</li><li><b>Custom</b>: spend up to the number of gems you enter.</li></ul>'],
-      ['fightRules', 'Experimental fight rules', '<p>Fights as players and recordings show them: the enemy\'s first swing lands as it reaches you, even if your first hit kills it, and a killing blow can still lifesteal (unless that swing already took you to 0).</p><ul class="list"><li><b>Off</b> (recommended for now): the planner\'s tested rules.</li><li><b>On</b>: Min/Max Wave Reach, the forecast and Upgrade Priority use the new rules. Defence (armor, dodge, health) counts for more.</li><li>Your dodge counts for a bit more against enemy swings, to match how often enemies actually land hits in recordings.</li><li>Checked against recordings and players\' best waves; offline runs still come out a little low. If it looks off for your build, please submit your build on the Feedback tab.</li></ul>'],
-      ['tap', 'Tap ore nodes while watching', '<p><b>Yes</b> if you tap ore nodes while you watch. It helps early, when Auto Mine only picks up some nodes, and matters little once Auto Mine is high.</p>'],
+      ['fightRules', 'Experimental fight rules', '<p>Fights as players and recordings show them: the enemy\'s first swing lands as it reaches you, even if your first hit kills it, and a killing blow can still lifesteal (unless that swing already took you to 0).</p><ul class="list"><li><b>Off</b> (recommended for now): the planner\'s tested rules.</li><li><b>On</b>: Min/Max Wave Reach, the forecast and Upgrade Priority use the new rules. Defence (armor, dodge, health) counts for more.</li><li>Your dodge counts for a bit more against enemy swings, to match how often enemies actually land hits in recordings.</li><li>Checked against recordings and players\' best waves; offline runs still come out a little low. If it looks off for your build, tell us on the Feedback tab.</li></ul>'],
+      ['tap', 'Tap ore nodes while watching', '<p>Yes if you tap ore nodes while you watch. It helps early, when Auto Mine only picks up some nodes, and matters little once Auto Mine is high.</p>'],
       ['numFmt', 'Number format', '<p>Pick the same as <b>Notation</b> under Numbers in the game\'s settings.</p><ul class="list"><li><b>Standard</b>: 123m, 1.23b.</li><li><b>Scientific</b>: 1.23e8, 1.23e9 (from a million up).</li><li><b>Engineering</b>: 123e6, 1.23e9 (powers of 3).</li></ul><p>You can type numbers any way: <b>1500000</b>, <b>1.5m</b>, <b>1.5e6</b> or <b>1.5E+6</b>.</p>']], 'settings'],
     ['Feedback tab', [
       ['feedback', 'Feedback', '<p>Sends your build code to the developer so the planner\'s estimates can be checked against real builds.</p><ul class="list"><li>Nothing is sent until you press the button, and the table lists everything included: no name, account, email, device or location.</li><li>Open <b>Add extra details</b> to add numbers from the game and a note about problems or ideas.</li></ul>']], 'share'],
@@ -1465,7 +1478,9 @@
   function renderChanges() {
     // Each release: version and date, then its notes. Notes are a plain list, or grouped as { new, improved, fixed }.
     const GROUPS = [['new', 'New'], ['improved', 'Improved'], ['fixed', 'Fixed']];
-    const list = xs => '<ul class="list">' + xs.map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+    // A note is plain text, or { text, guide: topic id, link } to end with a link to that Guide topic.
+    const note = x => typeof x === 'string' ? esc(x) : esc(x.text) + (x.guide ? ' <button class="linkb" data-act="guide" data-id="' + esc(x.guide) + '">' + esc(x.link || 'See the guide') + '</button>' : '');
+    const list = xs => '<ul class="list">' + xs.map(x => '<li>' + note(x) + '</li>').join('') + '</ul>';
     main.innerHTML = APP.CHANGELOG.map((b, i) => '<div class="panel log"><h2>' + (i === APP.CHANGELOG.length - 1 && b.intro ? 'What\'s new in ' : 'Version ') + esc(b.version) + '</h2>' +
       '<p class="small dim" style="margin-top:0">' + esc(new Date(b.date + 'T12:00:00Z').toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })) + (b.intro ? ' · ' + esc(b.intro) : '') + '</p>' +
       (Array.isArray(b.items) ? list(b.items) : GROUPS.filter(([k]) => b.items[k] && b.items[k].length).map(([k, t]) => '<h3>' + t + '</h3>' + list(b.items[k])).join('')) + '</div>').join('');
@@ -1504,7 +1519,7 @@
       ['Resources', 'Ore', Object.entries(w.ores || {}).map(([k, v]) => (theme().bars[k] || k) + ' ' + int(v)).join(', ') || 'none'],
       ['Resources', 'Bars', Object.entries(w.bars || {}).map(([k, v]) => (k === 'gem' ? 'Gem' : theme().bars[k] || k) + ' ' + int(v)).join(', ') || 'none'],
       ['Settings', 'Goal', (APP.GOALS[st.goal] || {}).label || String(st.goal)],
-      ['Settings', 'Playstyle', (st.liveHours ?? '') + ' h live a day, check-ins every ' + (st.checkInH ?? '') + ' h, catch snowflakes by hand: ' + (st.catchByHand ? 'yes' : 'no') + ', tap ore nodes: ' + (st.tapNodes !== false ? 'yes' : 'no') + ', founder: ' + (st.founder ? 'yes' : 'no') + ', fight rules: ' + (st.expFight ? 'experimental' : 'current') + ', snowflake plan: ' + (st.snowOrder === 'passives' ? 'passives first' : st.snowOrder === 'value' ? 'fastest to W500' : 'automatic') + ', rewards: ' + (st.rwReveal === 'all' ? 'show everything' : 'surprise, highest world unlocked: World ' + (+st.rwWorlds || 4))],
+      ['Settings', 'Playstyle', 'day: ' + ((APP.DAYS.find(d => d[0] === st.dayPreset) || ['', 'Custom'])[1]) + ' (' + (st.liveHours ?? '') + ' h live a day, check-ins every ' + (st.checkInH ?? '') + ' h, up to ' + (st.awayH ?? APP.DAY_AWAY) + ' h away), catch snowflakes by hand: ' + (st.catchByHand ? 'yes' : 'no') + ', tap ore nodes: ' + (st.tapNodes !== false ? 'yes' : 'no') + ', founder: ' + (st.founder ? 'yes' : 'no') + ', fight rules: ' + (st.expFight ? 'experimental' : 'current') + ', snowflake plan: ' + (st.snowOrder === 'passives' ? 'passives first' : st.snowOrder === 'value' ? 'fastest to W500' : 'automatic') + ', rewards: ' + (st.rwReveal === 'all' ? 'show everything' : 'surprise, highest world unlocked: World ' + (+st.rwWorlds || 4))],
       ['Settings', 'Gems', ({ none: 'Don\'t spend gems', min: 'Minimum for goal', all: 'All gem upgrades', custom: 'Custom, up to ' + int(+st.gemCustom || 0) })[st.gems] || String(st.gems)],
     );
     if (st.look) rows.push(['Settings', 'Appearance', 'Theme ' + (L.theme || 'event') + ', text size ' + (L.textSize || 1) + ', font ' + (L.font || 'atkinson') + ', motion ' + (L.motion || 'system') + ', high contrast ' + (L.contrast ? 'on' : 'off') + ', colour-blind ' + (L.cvd || 'off') + ', extra spacing ' + (L.spacing ? 'on' : 'off')]);
@@ -1735,8 +1750,7 @@
       body = '<div class="form two"><label for="su-run">Run Type<select id="su-run" data-save="run"><option value="normal"' + (S.save.run === 'normal' ? ' selected' : '') + '>Normal</option><option value="corrupted"' + (S.save.run === 'corrupted' ? ' selected' : '') + '>Corrupted</option></select></label>' +
         '<label for="su-best">Best Wave<input id="su-best" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-num="1" min="1" data-save="bestWave" value="' + (S.save.bestWave || 1) + '"></label></div>' +
         '<div class="form" style="margin-top:10px"><label for="su-goal">Event Goal<select id="su-goal" data-goal="1">' + (S.save.run === 'normal' ? ['normal100'] : []).concat(['corrupt500', 'highest']).map(k => '<option value="' + k + '"' + (st.goal === k ? ' selected' : '') + '>' + esc(APP.GOALS[k].label) + '</option>').join('') + '</select></label>' +
-        '<label for="su-live"><span>Hours the game is open per day' + hlp('live') + '</span><input id="su-live" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-num="1" min="0" max="24" step="0.5" data-s="liveHours" aria-describedby="su-livewarn" value="' + st.liveHours + '"></label>' + liveWarn('su-livewarn', st.liveHours) + '' +
-        '<label for="su-chk"><span>Hours between check-ins' + hlp('checkin') + '</span><input id="su-chk" type="text" inputmode="decimal" autocomplete="off" enterkeyhint="next" data-num="1" min="0.5" step="0.5" data-s="checkInH" value="' + st.checkInH + '"></label>' + founderField('su') + capNote('su-capn') +
+        dayFields('su') +
         gemSelect('su-gem') + (st.gems === 'custom' ? '<label for="su-gemc">Max gems to spend<input id="su-gemc" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-num="1" min="0" step="15" data-s="gemCustom" value="' + int(+st.gemCustom || 0) + '"></label>' : '') +
         '<label for="su-catch"><span>Catch snowflakes by hand while watching' + hlp('catch') + '</span><select id="su-catch" data-s="catchByHand"><option value="1"' + (st.catchByHand ? ' selected' : '') + '>Yes</option><option value="0"' + (!st.catchByHand ? ' selected' : '') + '>No, Auto Catch only</option></select></label>' +
         '<label for="su-tap"><span>Tap ore nodes while watching' + hlp('tap') + '</span><select id="su-tap" data-s="tapNodes"><option value="1"' + (st.tapNodes !== false ? ' selected' : '') + '>Yes</option><option value="0"' + (st.tapNodes === false ? ' selected' : '') + '>No, Auto Mine only</option></select></label>' + revealFields('su') + '</div>' +
@@ -2071,7 +2085,12 @@
     }
     if (el.dataset.s) {
       const k = el.dataset.s; let v = el.value;
-      if (k === 'liveHours') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'checkInH') v = Math.max(0.5, +v || 6); else if (k === 'catchByHand' || k === 'tapNodes' || k === 'founder' || k === 'expFight') v = v === '1'; else if (k === 'gemCustom') v = Math.max(0, Math.round(+v || 0));
+      if (k === 'dayPreset') {   // a preset sets all three; Custom keeps the current numbers and shows the boxes
+        const p = APP.DAYS.find(d => d[0] === v); S.settings.dayPreset = p ? v : 'custom'; if (p && p[2]) Object.assign(S.settings, p[2]);
+        if (S.setupDone) refreshPriorities(); changed(); return;
+      }
+      if (k === 'liveHours' || k === 'checkInH' || k === 'awayH') { if (S.settings.awayH == null) S.settings.awayH = APP.DAY_AWAY; S.settings.dayPreset = 'custom'; }
+      if (k === 'liveHours') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'checkInH') v = Math.max(0.5, +v || 6); else if (k === 'awayH') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'catchByHand' || k === 'tapNodes' || k === 'founder' || k === 'expFight') v = v === '1'; else if (k === 'gemCustom') v = Math.max(0, Math.round(+v || 0));
       S.settings[k] = v; if (S.setupDone) refreshPriorities(); done({ noRender: !document.getElementById('fly').hidden }); return;
     }
     if (el.dataset.save) {

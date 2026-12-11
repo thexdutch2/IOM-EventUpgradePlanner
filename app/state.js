@@ -7,10 +7,27 @@
     return {
       v: 1, save: s,
       wallet: { coins: 0, snow: 0, gems: 0, ores: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 }, bars: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, gem: 0 } },
-      settings: { goal: 'normal100', goalPinned: false, liveHours: 4, checkInH: 6, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, expFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
+      settings: { goal: 'normal100', goalPinned: false, dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, expFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
         look: { theme: 'event', textSize: 1, font: 'atkinson', contrast: false, cvd: false, motion: 'system', spacing: false, numFmt: 'standard' } },
       ui: { tab: 'plan' }, setupDone: false
     };
+  };
+  // Typical day: presets set hours open, check-in interval and the longest stretch without checking in (sleep), together.
+  APP.DAYS = [
+    ['quick', 'Quick checks, closed overnight', { liveHours: 2, checkInH: 4, awayH: 10 }],
+    ['sessions', 'A few sessions a day', { liveHours: 6, checkInH: 3, awayH: 8 }],
+    ['most', 'Open most of the day', { liveHours: 16, checkInH: 1, awayH: 8 }],
+    ['always', 'Always on (idle device)', { liveHours: 24, checkInH: 1, awayH: 8 }],
+    ['custom', 'Custom', null]
+  ];
+  APP.DAY_AWAY = 8;   // longest time away for saves and codes from before this setting existed
+  // Saves and codes from before the presets: keep their numbers as Custom (or the preset they happen to match).
+  APP.fixDay = function (st) {
+    if (!st || st.dayPreset) return;
+    if (st.awayH == null) st.awayH = APP.DAY_AWAY;
+    if (st.liveHours == null && st.checkInH == null) return;   // nothing chosen yet: the defaults apply
+    const m = APP.DAYS.find(d => d[2] && d[2].liveHours === +st.liveHours && d[2].checkInH === +st.checkInH && d[2].awayH === +st.awayH);
+    st.dayPreset = m ? m[0] : 'custom';
   };
   APP.load = function () {
     let S = null;
@@ -20,7 +37,7 @@
     if (S.setupDone == null) S.setupDone = true;   // saves from before the first-time setup existed are already set up
     S.save = Object.assign(EP.emptyState(S.save && S.save.run || 'normal'), S.save || {});
     S.wallet = Object.assign(d.wallet, S.wallet || {}); S.wallet.bars = Object.assign(d.wallet.bars, (S.wallet && S.wallet.bars) || {}); S.wallet.ores = Object.assign(d.wallet.ores, (S.wallet && S.wallet.ores) || {});
-    APP.migrateSnow(S.settings || {});
+    APP.migrateSnow(S.settings || {}); APP.fixDay(S.settings);
     S.settings = Object.assign(d.settings, S.settings || {});
     delete S.settings.manualEnd;
     S.settings.look = Object.assign(d.settings.look, S.settings.look || {});
@@ -95,7 +112,7 @@
   // Build-only code for the Share tab: the save, resources and the planning settings. No appearance or accessibility settings.
   APP.shareCode = function (S) {
     const st = S.settings;
-    const settings = { goal: st.goal, liveHours: st.liveHours, checkInH: st.checkInH, gems: st.gems, gemCustom: st.gemCustom || 0, catchByHand: st.catchByHand, tapNodes: st.tapNodes !== false, expFight: !!st.expFight, snowOrder: st.snowOrder || 'auto', snowV2: true, founder: !!st.founder };
+    const settings = { goal: st.goal, dayPreset: st.dayPreset, liveHours: st.liveHours, checkInH: st.checkInH, awayH: st.awayH, gems: st.gems, gemCustom: st.gemCustom || 0, catchByHand: st.catchByHand, tapNodes: st.tapNodes !== false, expFight: !!st.expFight, snowOrder: st.snowOrder || 'auto', snowV2: true, founder: !!st.founder };
     const json = JSON.stringify({ v: 1, save: S.save, wallet: S.wallet, settings, log: APP.cleanLog(S.log) });
     return 'EP2:' + btoa(unescape(encodeURIComponent(json)));
   };
@@ -105,7 +122,7 @@
     code = String(code || '').replace(/\s+/g, '').replace(/^ep2:/i, '');
     const obj = JSON.parse(decodeURIComponent(escape(atob(code))));
     if (!obj || obj.v !== 1 || !obj.save) throw new Error('Not a planner code');
-    if (obj.settings) APP.migrateSnow(obj.settings);
+    if (obj.settings) { APP.migrateSnow(obj.settings); APP.fixDay(obj.settings); }
     return obj;
   };
 
@@ -129,7 +146,7 @@
       hold: S.setupDone && EP.unplacedBoonPicks(S.save) > 0,
       state: S.save, wallet: S.wallet, hoursLeft: APP.hoursLeft(S, now),
       goal: Object.assign({}, APP.goalSpec(S)),
-      settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), gems: st.gems, gemCustom: Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
+      settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), awayH: Math.max(0, Math.min(24, st.awayH == null ? APP.DAY_AWAY : +st.awayH || 0)), gems: st.gems, gemCustom: Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
         manualMine: st.tapNodes !== false ? share * ((EP.data.refining && EP.data.refining.manualTap) || 0.5) : 0,   // taps on nodes Auto Mine skipped, live hours only
         offlineCapH: st.founder ? 24 : 12,   // offline progress stops after this long away (founders 24 h)
         expFight: !!st.expFight,   // Experimental fight rules (Settings): enemies strike first on contact, killing blows can lifesteal
