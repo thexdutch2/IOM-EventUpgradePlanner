@@ -263,7 +263,20 @@
 
   // ---------- one state's numbers
   // ctx: { share (0..1 online), checkInH, bins, horizonH, lambda }
-  EP.offlineFactor = ctx => Math.min(1, (ctx.offlineCapH || Infinity) / Math.max(0.5, ctx.checkInH || 6));
+  // Share of closed-game time that still earns offline progress. Offline progress stops after offlineCapH away. The day's
+  // closed time is one long stretch (awayH, e.g. sleep, when the game is closed then) plus check-ins every checkInH.
+  EP.offlineFactor = ctx => {
+    const cap = ctx.offlineCapH || Infinity, ci = Math.max(0.5, ctx.checkInH || 6), off = 24 * (1 - Math.min(1, Math.max(0, ctx.share || 0)));
+    if (off <= 1e-9) return 1;
+    const G = ctx.awayH > 0 ? Math.min(off, Math.max(ctx.awayH, ci)) : 0;
+    return (Math.min(G, cap) + (off - G) * Math.min(1, cap / ci)) / off;
+  };
+  // Average hours between visits, for queues that only refill when you check in: check-ins every checkInH while
+  // awake, plus one long stretch of awayH (game open or not).
+  EP.refillEveryH = ctx => {
+    const ci = Math.max(0.25, ctx.checkInH || 6), G = Math.min(24, Math.max(0, ctx.awayH || 0));
+    return G <= ci ? ci : 24 / ((24 - G) / ci + 1);
+  };
   EP.evalState = function (state, ctx) {
     const d = EP.data, st = EP.computeStats(state), share = ctx.share;
     const bins = ctx.bins || 64, best = Math.max(1, state.bestWave);
@@ -283,10 +296,10 @@
     tiers.forEach(t => {
       const fromOre = ore.perSec[t.id] * 3600 / t.oresPerBar;
       const smeltCap = 3600 / EP.smeltSeconds(st, t.id);
-      const manualCap = EP.autoCraftOwned(state, t.id) ? Infinity : d.refining.queueMax / Math.max(0.25, ctx.checkInH);
+      const manualCap = EP.autoCraftOwned(state, t.id) ? Infinity : d.refining.queueMax / EP.refillEveryH(ctx);
       bars[t.id] = Math.min(fromOre, smeltCap, manualCap) * live;
     });
-    const gemBarCap = Math.min(3600 / EP.smeltSeconds(st, 'gem'), EP.autoCraftOwned(state, 'gem') ? Infinity : d.refining.queueMax / Math.max(0.25, ctx.checkInH)) * live;
+    const gemBarCap = Math.min(3600 / EP.smeltSeconds(st, 'gem'), EP.autoCraftOwned(state, 'gem') ? Infinity : d.refining.queueMax / EP.refillEveryH(ctx)) * live;
     const snow0 = EP.snowIncome(state, st, ctx.manualCatch != null ? ctx.manualCatch : share), snow = live < 1 ? Object.assign({}, snow0, { perHour: snow0.perHour * live }) : snow0;
     const nodesPerH = ore.spawnsPerSec * ore.minedShare * 3600 * live;
     return { st, L, O, front, coinsPerH, killsPerH, bars, gemBarCap, snowPerH: snow.perHour, snow, ore, nodesPerH,
@@ -437,7 +450,7 @@
     const useGems = S.gems !== 'none' || input.extraGems > 0;
     const settings = Object.assign({}, S, { _allowGems: useGems });
     if (!useGems) settings.gems = 'none';
-    const ctxBase = { share: S.share, checkInH: S.checkInH, offlineCapH: S.offlineCapH, bins: coarse ? 40 : 56, manualCatch: S.manualCatch, manualMine: S.manualMine || 0, carryAC: goal.run === 'corrupted' };
+    const ctxBase = { share: S.share, checkInH: S.checkInH, awayH: S.awayH, offlineCapH: S.offlineCapH, bins: coarse ? 40 : 56, manualCatch: S.manualCatch, manualMine: S.manualMine || 0, carryAC: goal.run === 'corrupted' };
     const timeline = [], buys = [], events = [];
     let t = 0, reachedAt = null, lastRank = -1e9, ranked = null, corruptedAt = null, cache = {}; const rebought = new Set(), freshCache = {};
     // upgrades touching a capped stat (attack time 0.4 s, dodge, crit chance, auto mine, max on field): only these lose
