@@ -6,6 +6,17 @@
   const APP = g.APP = g.APP || {};
   APP.CHANGELOG = [
     {
+      version: '2.4.2',
+      date: '2026-12-11',
+      items: {
+        new: [],
+        improved: [
+          { text: 'Changed the Play time setting into presets. Custom values on existing builds are unchanged and keep your values using the Custom preset.', guide: 'day', link: 'See the presets in the guide' }
+        ],
+        fixed: []
+      }
+    },
+    {
       version: '2.4.1',
       date: '2026-12-10',
       items: {

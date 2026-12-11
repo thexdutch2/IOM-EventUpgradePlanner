@@ -23,7 +23,7 @@ self.onmessage = (ev) => {
   try {
     const state = input.state;
     const hoursLeft = input.hoursLeft;
-    const ctx = { share: S.share, checkInH: S.checkInH, offlineCapH: S.offlineCapH, bins: 64, horizonH: Math.max(1, Math.min(24, hoursLeft)), manualCatch: S.manualCatch, manualMine: S.manualMine || 0, hoursLeft, carryAC: !!(input.goal && input.goal.run === 'corrupted') };
+    const ctx = { share: S.share, checkInH: S.checkInH, awayH: S.awayH, offlineCapH: S.offlineCapH, bins: 64, horizonH: Math.max(1, Math.min(24, hoursLeft)), manualCatch: S.manualCatch, manualMine: S.manualMine || 0, hoursLeft, carryAC: !!(input.goal && input.goal.run === 'corrupted') };
     self.postMessage({ type: 'phase', id, step: 1, text: 'Ranking upgrades' });
     const st = EP.computeStats(state);
     const R = EP.rankCandidates(state, ctx, S, {});
