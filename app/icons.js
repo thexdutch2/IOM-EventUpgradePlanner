@@ -56,7 +56,8 @@
   const ASSET = { ornament: 'Bauble', cookie: 'Milk_and_Cookies', ginger: 'Gingerbread', sleighBells: 'Sleigh_Bells', xcoin: 'Christmas_Coin', gem: 'Gem',
     training: 'Event_Training_Icon', rewardGift: 'Gift', boonChest: 'Items_Contained_In_Chests', planClock: 'Time-Turner', holly: 'Holly', ball: 'Snowball', cloud: 'Blizzard', bell: 'Jingle_Bug', coal: 'Coal_Sprite', coin: 'Christmas_Coin', gift: 'Items_Contained_In_Chests', crate: 'Logs', anvil: 'Options', lock: 'Lock', snow: 'Snowflake', gsnow: 'Golden_Snowflake', rsnow: 'Rainbow_Snowflake', nugget: 'Golden_Ore_Chance',
     swordUp: 'Christmas_Upgrade_0', blade: 'Christmas_Upgrade_1', bootB: 'Christmas_Upgrade_10', shield: 'Christmas_Upgrade_11', quill: 'Christmas_Upgrade_2',
-    quill2: 'Christmas_Upgrade_3', heartS: 'Christmas_Upgrade_4', heartPlus: 'Christmas_Upgrade_15', swordDown: 'Christmas_Upgrade_7', boot: 'Christmas_Upgrade_8', sack: 'Christmas_Upgrade_9' };
+    quill2: 'Christmas_Upgrade_3', heartS: 'Christmas_Upgrade_4', heartPlus: 'Christmas_Upgrade_15', swordDown: 'Christmas_Upgrade_7', boot: 'Christmas_Upgrade_8', sack: 'Christmas_Upgrade_9',
+    nuggetUp: 'Golden_Ore_Up' };   // golden ore with an up arrow (Snowy Warehouse), rebuilt from Golden_Ore_Chance + an in-game screenshot 2026-12-12
   const BAR_ASSET = { t1: 'Bauble_Bar', t2: 'Cookie_Bar', t3: 'Gingerbread_Bar', t4: 'Sleigh_Bell_Bar', t5: 'Holly_Bar', gem: 'Gem_Bar' };
   const img = f => '<img class="px" src="app/img/' + f + '.png" alt="" draggable="false">';
   // icon(name, {tint, debuff, plus}) -> markup
@@ -93,7 +94,7 @@
     golden: 'nugget', goldMultPct: 'nugget', maxField: 'sack', spawnFlat: 'sack', spawnRate: 'sack' };
   const BY_ID = { elf_employees: 'sack', healing_cookies: 'sack', songbird: 'boot', power_sap: 'shield', krampus_armor: 'shield', gingerbread_armor: 'shield',
     dowsing_bells: 'coin', family_business: 'bootB', quick_step: 'boot', enemy_of_christmas: 'swordUp', yule_power: 'swordUp', berserker: 'blade', executioner: 'quill',
-    juggernaut: 'heartS', golden_touch: 'coin', g_spawn: 'sack' };
+    juggernaut: 'heartS', golden_touch: 'coin', g_spawn: 'sack', snowy_warehouse: 'nuggetUp', enchanted_coal: 'quill2' };   // last two: in-game tree, 2026-12-12
   APP.iconFor = function (id) {
     const it = EP.items[id]; if (!it) return APP.icon('star');
     const def = it.def;

@@ -28,10 +28,11 @@
     return { perSec: out, spawnsPerSec, minedShare, autoNodesOnField: occupied, fieldClogged: occupied > p.maxField * 0.8 };
   };
 
-  // Seconds per bar for a tier.
+  // Real seconds per bar for a tier, as the in-game craft timer shows it. The base smelt times already include the
+  // 1.3x event speed (developer, 2026-12-11: T4 44.1 s and T5 52.9 s at +240% refining = 150 / 180 base).
   EP.smeltSeconds = function (st, tierId) {
     const t = EP.data.refining.tiers.find(x => x.id === tierId);
-    return t.smeltTime / (1 + st.player.refinePct / 100) / st.eventSpeed;
+    return t.smeltTime / (1 + st.player.refinePct / 100);
   };
 
   // Snowflake income per hour. manualShare = share of non-auto flakes the player taps.
@@ -44,6 +45,14 @@
     const Gx = s.flake.goldMultBase + lv('s_gmult'), Rx = s.flake.rainbowMultBase + lv('s_rmult');
     const ev = (1 - G) + G * (1 - R) * Gx + G * R * Gx * Rx;
     const bliz = lv('s_blizzard') ? 1 + 0.005 * 10 * caught : 1;   // bonus flakes are caught at the same rate as the rest
-    return { fallsPerHour: perHour, caughtShare: caught, valuePerFlake: ev, perHour: perHour * caught * ev * bliz };
+    return { fallsPerHour: perHour, caughtShare: caught, valuePerFlake: ev, catchesPerHour: perHour * caught * bliz, perHour: perHour * caught * ev * bliz };
+  };
+
+  // Real seconds between Snowball procs: one every 10 catches (each catch counts 1, whatever its multiplier; Blizzard
+  // bonus flakes count too). 0 = no Snowball. Feed it to core.snowballSec or opts.snowballEvery of the combat sims.
+  EP.snowballEvery = function (state, st, manualShare) {
+    if (!(state.snow && state.snow.s_snowball)) return 0;
+    const c = EP.snowIncome(state, st, manualShare).catchesPerHour;
+    return c > 0 ? 36000 / c : 0;
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -33,6 +33,11 @@
   };
   // Chance an enemy swing lands: 1 - (your dodge - its accuracy). core.enemyHitMult scales it (1 normally; the
   // Experimental fight rules use the value measured from recordings, see core.json).
+  // Player's hit chance: miss = max(0, enemy dodge - accuracy) %. Checked 2026-12-12 on the developer's W1-W405 recording:
+  // Pudding (35 dodge vs 25 accuracy) missed at contact 23 of 199 (11.6%), every other type 0 of 1,000+ (test/rec/contact_miss.py).
+  EP.playerHitChance = function (p, e) { return 1 - Math.max(0, e.dodge - p.acc) / 100; };
+  // Fight rules: core.fightRules.current (default since 2.5.0) or .old (up to 2.4.2, Settings 'Fight rules: Old').
+  EP.setFightRules = function (old) { const c = EP.data.core; if (c.fightRules) Object.assign(c, c.fightRules[old ? 'old' : 'current']); };
   EP.enemyHitChance = function (p, e) { const c = EP.data.core; return (c.enemyHitMult || 1) * Math.max(0, 1 - (c.dodgeMult || 1) * Math.max(0, p.dodge - e.acc) / 100); };
   EP.waveEnemies = function (wave, rand) {
     const e = EP.data.enemies, out = [], n = EP.data.core.enemiesPerWave, sh = EP.spawnShares();

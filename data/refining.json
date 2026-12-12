@@ -1,5 +1,5 @@
 {
-  "_doc": "Ore tiers and smelting. smeltTime is base seconds per bar; actual = base / (1 + refinePct/100) / eventSpeed. Queue holds 20 bars per tier.",
+  "_doc": "Ore tiers and smelting. smeltTime is base seconds per bar; actual real seconds = base / (1 + refinePct/100), as the in-game craft timer shows (event speed is already included; developer, 2026-12-11). Bases 60/90/120/150/180 confirmed (T4 44.1 s and T5 52.9 s at +240% refining). Queue holds 20 bars per tier.",
   "queueMax": 20,
   "tiers": [
     {
@@ -36,8 +36,7 @@
       "oresPerBar": 5,
       "smeltTime": 150,
       "unlockWave": 16,
-      "corruptOnly": false,
-      "_smeltApprox": true
+      "corruptOnly": false
     },
     {
       "id": "t5",
@@ -46,8 +45,7 @@
       "oresPerBar": 5,
       "smeltTime": 180,
       "unlockWave": 51,
-      "corruptOnly": true,
-      "_smeltApprox": true
+      "corruptOnly": true
     },
     {
       "id": "gem",
@@ -67,7 +65,7 @@
     "t5": 8.3
   },
   "autoMine": {
-    "_doc": "One Auto Mine roll when a node spawns (confirmed by the developer note and data: live 477 ores in 18 min vs 467 predicted; offline 1h45m 2,854 vs ~2,660; fresh save 53 vs 48).",
+    "_doc": "One Auto Mine roll when a node spawns (confirmed by the developer note and data: live 477 ores in 18 min vs 467 predicted; offline 1h45m 2,854 vs ~2,660; fresh save 53 vs 48). Checked 2026-12-11 on the developer's build: live W1-W405 904 vs 923, overnight offline 14,530 vs 14,396 (bars x ore per bar, auto-craft on), 1 h offline 1,705 vs 1,675 (auto-craft off). Offline ore = live ore; every-node mining offline is ruled out.",
     "live": "atSpawn",
     "offline": "atSpawn"
   },

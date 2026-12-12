@@ -48,9 +48,9 @@
   "maxHp": 5
  },
  "walk": {
-  "_doc": "Average walking per enemy and pause between waves at 1x speed. Calibrated to Sit's corrupted clip (W91-103 in 62 s).",
+  "_doc": "Average walking per enemy and pause between waves, game-seconds (divide by event speed). Measured 2026-12-12 on the developer's W1-W405 recording at 60 fps (test/rec_fights_check.js): previous kill to next first damage inside a wave 69.2 frames = 1.50 game-s (perEnemy); last kill to the next wave's first damage 129.2 frames, so between waves 1.30 game-s (was 1.0: first calibrated on Sit's clip W91-103 with one wave too many simulated). Kill-to-contact gaps vary 0.4-3.2 game-s with where enemies stand on the path and fall on a 0.2 game-s grid.",
   "perEnemy": 1.5,
-  "betweenWaves": 1.0
+  "betweenWaves": 1.3
  },
  "minHitDamage": 1,
  "statKeys": {
@@ -85,14 +85,19 @@
   "enemyAtkTime": "Enemy attack time (s, positive = slower)"
  },
  "firstStrike": true,
- "playerFirstOnTie": true,
- "contactEnemyFirst": false,
- "lifestealOnKill": false,
- "expDodgeMult": 1.2,
- "_expDodgeDoc": "Experimental fight rules only: your dodge counts 1.2x against enemy swings (hit chance 1 - 1.2 x (dodge - accuracy)). Fitted to the developer's panel clips (W269-W420, 237 encounters read from the health text at 4 fps: enemies land ~25% fewer hits than 1 - (dodge - accuracy) predicts) and checked on outcomes: W292 -> W420 run at p81, players' live bests median p63 (3% above p95, 3% below p20), validate.js 102/103 incl. Sit's live run ends and both fresh-save summaries (0 dodge, so unchanged there; a flat 0.8x on hit chance made fresh saves die too rarely). The cause in game is unknown; this is a calibration.",
- "_lifestealDoc": "OFF until calibrated. The developer's W269-W345 clips (60 fps health bar) show ~105-123 HP/s of healing against regen 35 HP/s: lifesteal ~70-88 HP/s, while the model (no lifesteal on killing blows) gives 19 HP/s. Lifesteal on every hit gives 73 HP/s, and big heals of ~920-950 (18% of a crit) are seen. With both this and contactEnemyFirst on, damage (103 vs 108-126 HP/s) and healing match the clip, but players' best waves land at the model's 97th percentile, so a third difference remains.",
- "_contactDoc": "OFF until calibrated. Evidence that on contact the enemy swing lands even when your first hit kills it: 60 fps re-read of the developer's W269-W345 recordings (2026-12-10). Of 40 enemies killed by the first hit, 15 still hit you in that same frame (about the 42% hit rate of contact swings overall); of 71 enemies that survived it, 30 hit you in the same frame as your first hit and none before it. Turning it on alone drops late-game run ends by about 40% (developer build from W269: median W400 -> W291, real run ended about W346), so something else in the fight model must be too harsh first.",
- "_combatDoc": "Both sides strike on contact (t=0), player first on ties, then each on its own attack timer. Fits Sit's best wave 250 and the 'below 0.9 s you hit a mimic twice before it hits twice' tip.",
+ "playerFirstOnTie": false,
+ "contactEnemyFirst": true,
+ "lifestealOnKill": true,
+ "dodgeMult": 1.1,
+ "fightRules": {
+  "current": { "contactEnemyFirst": true, "lifestealOnKill": true, "playerFirstOnTie": false, "dodgeMult": 1.1 },
+  "old": { "contactEnemyFirst": false, "lifestealOnKill": false, "playerFirstOnTie": true, "dodgeMult": 1 }
+ },
+ "_fightRulesDoc": "2.5.0 (2026-12-12): the former Experimental fight rules are the default ('current'); the rules used up to 2.4.2 are 'old', chosen in Settings (settings.oldFight). EP.setFightRules(old) copies one set onto the flags above (page, worker); the flags above are the current set so tests start with it. Current: the enemy's swing lands first on contact and on every tie, killing blows can lifesteal, dodge counts 1.1x against enemy swings. Evidence: docs/DEVLOG.md (frame reader on the developer's W1-W405 recording, tie order, W535 run, players' best waves).",
+ "_dodgeMultDoc": "2026-12-12: set to 1.1 from the frame reader on the developer's whole W1-W405 recording (740 contact swings with visible damage: 38.8% hits, best fit 1.10, 95% 1.04-1.16, every enemy type and wave range agrees; docs/DEVLOG.md). Was 1.2: Experimental fight rules only: your dodge counts 1.2x against enemy swings (hit chance 1 - 1.2 x (dodge - accuracy)). Fitted to the developer's panel clips (W269-W420, 237 encounters read from the health text at 4 fps: enemies land ~25% fewer hits than 1 - (dodge - accuracy) predicts) and checked on outcomes: W292 -> W420 run at p81, players' live bests median p63 (3% above p95, 3% below p20), validate.js 102/103 incl. Sit's live run ends and both fresh-save summaries (0 dodge, so unchanged there; a flat 0.8x on hit chance made fresh saves die too rarely). The cause in game is unknown; this is a calibration.",
+ "_lifestealDoc": "ON by default since 2.5.0 (killing-blow lifesteal confirmed on 1,220 heals in the W1-W405 frames). Older note: OFF until calibrated. The developer's W269-W345 clips (60 fps health bar) show ~105-123 HP/s of healing against regen 35 HP/s: lifesteal ~70-88 HP/s, while the model (no lifesteal on killing blows) gives 19 HP/s. Lifesteal on every hit gives 73 HP/s, and big heals of ~920-950 (18% of a crit) are seen. With both this and contactEnemyFirst on, damage (103 vs 108-126 HP/s) and healing match the clip, but players' best waves land at the model's 97th percentile, so a third difference remains.",
+ "_contactDoc": "ON by default since 2.5.0 (developer saw the enemy strike first in the W1-W405 frames). Older note: OFF until calibrated. Evidence that on contact the enemy swing lands even when your first hit kills it: 60 fps re-read of the developer's W269-W345 recordings (2026-12-10). Of 40 enemies killed by the first hit, 15 still hit you in that same frame (about the 42% hit rate of contact swings overall); of 71 enemies that survived it, 30 hit you in the same frame as your first hit and none before it. Turning it on alone drops late-game run ends by about 40% (developer build from W269: median W400 -> W291, real run ended about W346), so something else in the fight model must be too harsh first.",
+ "_combatDoc": "Old rules (up to 2.4.2): both sides strike on contact (t=0), player first on ties, then each on its own attack timer. Fits Sit's best wave 250 and the 'below 0.9 s you hit a mimic twice before it hits twice' tip.",
  "offline": {
   "_doc": "Offline time is stored as ticks (1 per real second, only after at least 3 minutes away) and replayed at login like live play, but each tick allows at most one attack per side. Walking carries over between ticks; the contact strike lands on arrival. Matches Sit's 1h14m summary (kills, bosses, deaths, coins, pace within ~3%).",
   "tickSeconds": 1,
