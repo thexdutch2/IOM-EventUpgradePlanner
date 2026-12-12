@@ -17,9 +17,7 @@ self.onmessage = (ev) => {
   if (msg.type === 'init') { EP.DATA_FILES.forEach(n => { EP.data[n] = msg.data[n]; }); EP.index(); EP.indexPlanner(); self.postMessage({ type: 'ready' }); return; }
   if (msg.type !== 'run') return;
   const { id, input } = msg; const S = input.settings;
-  // Experimental fight rules (Settings): the enemy's contact swing lands first, and killing blows can lifesteal (core.json flags).
-  EP.data.core.contactEnemyFirst = EP.data.core.lifestealOnKill = !!S.expFight;
-  EP.data.core.dodgeMult = S.expFight ? (EP.data.core.expDodgeMult || 1) : 1;   // calibrated with those rules (core.json _expDodgeDoc)
+  EP.setFightRules(!!S.oldFight);   // Settings 'Fight rules': current (default since 2.5.0) or old (core.json fightRules)
   try {
     const state = input.state;
     const hoursLeft = input.hoursLeft;

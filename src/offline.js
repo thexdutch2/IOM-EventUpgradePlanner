@@ -13,19 +13,40 @@
     const walkE = d.core.walk.perEnemy, walkW = d.core.walk.betweenWaves, minHit = d.core.minHitDamage;
     // Who acts first inside a tick: 'player', 'enemy', or 'due' = whoever's timer became ready earlier in the tick (ties: player).
     const order = opts.tickOrder || d.core.offline.tickOrder || 'player';
+    const tieToPlayer = opts.playerFirst != null ? opts.playerFirst : !!d.core.playerFirstOnTie;
     let hp = p.maxHp, ticks = 0, kills = 0, bosses = 0, coins = 0, wave = opts.start || 1, cause = null;
     const heal = a => { hp = Math.min(p.maxHp, hp + a); };
     const cache = {};
     const enemyFor = (def, w) => { const k = def.id + w; return cache[k] || (cache[k] = EP.enemyAt(def, w, run, st.enemy)); };
+    // Snowball (off unless opts.snowballEvery or core.snowballSec is set), as in combat.js: every sbEvery real seconds
+    // (= ticks), 2x Attack minus armor to every enemy of the wave still alive; wasted during the between-wave walk.
+    const sbEvery = opts.snowballEvery != null ? opts.snowballEvery : (d.core.snowballSec || 0);
+    let sbNext = sbEvery > 0 ? rand() * sbEvery : Infinity, sbProcs = 0, sbKills = 0, sbWasted = 0;
+    let es = [], eLeft = [], cur = 0;
+    const proc = () => {
+      sbProcs++;
+      for (let j = cur; j < es.length; j++) if (eLeft[j] > 0) { eLeft[j] -= Math.max(minHit, 2 * p.atk - es[j].armor); if (eLeft[j] <= 0) sbKills++; }
+    };
     // Walking is continuous (spd game-seconds per tick, fractions carry over); the contact strike happens on arrival.
-    const walk = (gameSec) => { const n = gameSec / spd; ticks += n; heal(p.regen * spd * n); };
+    const walk = (gameSec, wasted) => {
+      const n = gameSec / spd;
+      while (sbNext <= ticks + n) { if (wasted) { sbProcs++; sbWasted++; } else proc(); sbNext += sbEvery; }
+      ticks += n; heal(p.regen * spd * n);
+    };
     outer:
     for (; wave <= maxWave; wave++) {
-      for (const def of EP.waveEnemies(wave, rand)) {
-        const e = enemyFor(def, wave);
-        walk(walkE);
-        let eHp = e.hp, pAcc = p.atkTime, eAcc = e.atkTime;          // both strike on contact
-        const pHit = 1 - Math.max(0, e.dodge - p.acc) / 100, eHit = EP.enemyHitChance(p, e);
+      es = EP.waveEnemies(wave, rand).map(def => enemyFor(def, wave)); eLeft = es.map(e => e.hp);
+      for (cur = 0; cur < es.length; cur++) {
+        const e = es[cur];
+        walk(walkE, false);
+        if (eLeft[cur] <= 0) {   // killed on the path by a Snowball: no fight, no contact swing
+          kills++; if (e.boss) bosses++;
+          coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
+          if (ticks >= maxTicks) break outer;
+          continue;
+        }
+        let eHp = eLeft[cur], pAcc = p.atkTime, eAcc = e.atkTime;          // both strike on contact
+        const pHit = EP.playerHitChance(p, e), eHit = EP.enemyHitChance(p, e);
         const pBase = Math.max(minHit, p.atk - e.armor);
         let eBase = Math.max(minHit, e.atk - p.armor), enr = 0;
         let first = true;
@@ -54,10 +75,12 @@
         while (true) {
           if (!first) ticks++;                                        // each later exchange costs one tick
           first = false;
+          while (sbNext <= ticks) { eLeft[cur] = eHp; proc(); eHp = eLeft[cur]; sbNext += sbEvery; }   // Snowball lands before this tick's swings
+          if (eHp <= 0) break;
           let enemyFirst = order === 'enemy' || (firstTick && contactEnemyFirst);   // the contact swing lands even on a one-shot
           if (order === 'due' && !firstTick) {
             const pDue = Math.max(0, p.atkTime - pPrev), eDue = Math.max(0, e.atkTime - ePrev);   // game-seconds into the tick when each is ready
-            enemyFirst = eDue < pDue;
+            enemyFirst = Math.abs(eDue - pDue) < 1e-6 ? !tieToPlayer : eDue < pDue;   // ties: see combat.js
           }
           firstTick = false;
           if (enemyFirst) { eAct(); if (hp <= 0) { died = true; break; } pAct(); if (eHp <= 0) break; }
@@ -70,9 +93,9 @@
         coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
         if (ticks >= maxTicks) break outer;
       }
-      walk(walkW);
+      walk(walkW, true);
     }
-    return { reached: Math.min(wave, maxWave), timeSec: ticks, kills, bosses, coins, cause, died: cause != null, endWave: wave };
+    return { reached: Math.min(wave, maxWave), timeSec: ticks, kills, bosses, coins, cause, died: cause != null, endWave: wave, sbProcs, sbKills, sbWasted };
   };
 
   // An offline session of `seconds` (each second = one tick), starting mid-run at `startWave`.

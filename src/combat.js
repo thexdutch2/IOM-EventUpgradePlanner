@@ -21,24 +21,56 @@
     const regen = p.regen * spd;   // regen is per game-second, so event speed speeds it up in real time
     const cache = {};
     const enemyFor = (def, w) => { const k = def.id + w; return cache[k] || (cache[k] = EP.enemyAt(def, w, run, st.enemy)); };
+    // Snowball (off unless opts.snowballEvery or core.snowballSec is set): every sbEvery real seconds, 2x Attack minus
+    // armor (no crit, no lifesteal) to every enemy of the wave still alive; one it kills dies on the path. A proc during
+    // the between-wave walk is wasted. The catch count carries over, so the first proc comes at a random phase.
+    const sbEvery = opts.snowballEvery != null ? opts.snowballEvery : (d.core.snowballSec || 0);
+    let sbNext = sbEvery > 0 ? rand() * sbEvery : Infinity, sbProcs = 0, sbKills = 0, sbWasted = 0;
+    let es = [], eLeft = [], cur = 0;   // current wave's enemies and HP left; cur = index of the next or engaged enemy
+    const proc = () => {
+      sbProcs++;
+      for (let j = cur; j < es.length; j++) if (eLeft[j] > 0) { eLeft[j] -= Math.max(minHit, 2 * p.atk - es[j].armor); if (eLeft[j] <= 0) sbKills++; }
+    };
+    const walkFor = (dur, wasted) => {   // walking from t to t + dur, procs on the way
+      while (sbNext <= t + dur) { if (wasted) { sbProcs++; sbWasted++; } else proc(); sbNext += sbEvery; }
+      t += dur; heal(regen * dur);
+    };
     outer:
     for (; wave <= maxWave; wave++) {
-      const list = EP.waveEnemies(wave, rand);
-      for (const def of list) {
-        const e = enemyFor(def, wave);
-        t += walkE; heal(regen * walkE);
-        let eHp = e.hp, now = 0;
+      es = EP.waveEnemies(wave, rand).map(def => enemyFor(def, wave)); eLeft = es.map(e => e.hp);
+      for (cur = 0; cur < es.length; cur++) {
+        const e = es[cur];
+        walkFor(walkE, false);
+        let eHp = eLeft[cur], now = 0;
+        if (eHp <= 0) {   // killed on the path by a Snowball: no fight, no contact swing
+          kills++; if (e.boss) bosses++;
+          coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
+          if (t >= maxTime) break outer;
+          continue;
+        }
         // Both sides strike on contact, then on their timers (fits "mimics hit you before dying" and the 0.9 s threshold).
         // On contact the enemy's swing lands even if your first hit kills it (60 fps recordings, 2026-12-10).
-        let pNext = firstStrike ? 0 : pAT, eNext = firstStrike ? (contactEnemyFirst ? -1e-9 : 0) : e.atkTime / spd;
-        const pHit = 1 - Math.max(0, e.dodge - p.acc) / 100;
+        let pNext = firstStrike ? 0 : pAT, eNext = firstStrike ? 0 : e.atkTime / spd;
+        const pHit = EP.playerHitChance(p, e);
         const eHit = EP.enemyHitChance(p, e);
         const pBase = Math.max(minHit, p.atk - e.armor);
         let eBase = Math.max(minHit, e.atk - p.armor), enr = 0;
         while (true) {
+          const sbAt = sbNext - t;
+          if (sbAt < pNext && sbAt < eNext) {   // Snowball lands mid-fight
+            const dt = Math.max(0, sbAt - now); now = Math.max(now, sbAt);
+            heal(regen * dt); if (e.regen) eHp = Math.min(e.hp, eHp + e.regen * spd * dt);
+            eLeft[cur] = eHp; proc(); eHp = eLeft[cur]; sbNext += sbEvery;
+            if (eHp <= 0) break;
+            continue;
+          }
           const next = Math.min(pNext, eNext), dt = next - now; now = next;
           heal(regen * dt); if (e.regen) eHp = Math.min(e.hp, eHp + e.regen * spd * dt);
-          if (pNext < eNext || (pNext === eNext && playerFirst)) {
+          // Ties within 1 microsecond (swing times often line up: 0.4 s vs a 1.2 s Nutcracker). Contact tie: enemy first under
+          // core.contactEnemyFirst; other ties: player first unless core.playerFirstOnTie is false. (Before 2026-12-12 only
+          // exact float equality counted as a tie, so mid-fight ties fell to rounding noise.)
+          const tie = Math.abs(pNext - eNext) < 1e-6;
+          if (tie ? (playerFirst && !(contactEnemyFirst && firstStrike && pNext === 0)) : pNext < eNext) {
             if (rand() < pHit) {
               let dmg = pBase; if (rand() * 100 < p.critCh) dmg *= p.critDmg;
               eHp -= dmg;
@@ -62,9 +94,9 @@
         coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
         if (t >= maxTime) break outer;
       }
-      t += walkW; heal(regen * walkW);
+      walkFor(walkW, true);
     }
-    return { reached: Math.min(wave, maxWave), timeSec: t, kills, bosses, coins, cause, died: cause != null, hp, lsHealed };
+    return { reached: Math.min(wave, maxWave), timeSec: t, kills, bosses, coins, cause, died: cause != null, hp, lsHealed, sbProcs, sbKills, sbWasted };
   };
 
   // Many runs from wave 1: distribution of the wave where runs end.

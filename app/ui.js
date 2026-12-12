@@ -445,8 +445,8 @@
   // Checked against players up to about W650 (enemy HP and a confirmed W553 build); past that it's a ballpark.
   const ROUGH_FROM = 650;
   const past500Note = '<div class="callout p500"><b>Past Wave 650 this is a rough estimate</b><p>The planner is built to get you every reward, up to W500, and checked against players a little beyond. Past about W650 we don\'t have enough player data yet, so treat this number as a ballpark.</p></div>';
-  // Shown on the forecast and Wave Reach while Experimental fight rules are on (Settings).
-  const expNote = () => S.settings.expFight ? '<p class="note expn">Experimental fight rules on' + hlp('fightRules') + '</p>' : '';
+  // Shown on the forecast and Wave Reach while the old fight rules are chosen (Settings > Planning > Fight rules).
+  const expNote = () => S.settings.oldFight ? '<p class="note expn">Old fight rules on' + hlp('fightRules') + '</p>' : '';
   function forecastCard() {
     if (R.hold) {
       const n = EP.unplacedBoonPicks(S.save);
@@ -1361,6 +1361,7 @@
       gemSelect('s-gem') + (st.gems === 'custom' ? '<label for="s-gemc">Max gems to spend<input id="s-gemc" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-num="1" min="0" step="15" data-s="gemCustom" value="' + int(+st.gemCustom || 0) + '"></label>' : '') +
       '<label for="s-order"><span>Snowflake plan' + hlp('snowPlan') + '</span>' + snowSelect('s-order') + '</label>' +
       sel('s-buy', 'buyAny', 'Buy buttons', 'buyAny', [['0', 'When I can likely afford it'], ['1', 'On every upgrade']], st.buyAny === true ? '1' : '0') +
+      sel('s-fight', 'oldFight', 'Fight rules', 'fightRules', [['0', 'Current (recommended)'], ['1', 'Old (before 2.5.0)']], st.oldFight ? '1' : '0') +
       sub('Rewards') + revealFields('s') + '</div></div>';
     const build = '<div class="panel o4"><h2>Import/Export Build</h2><p class="small" style="margin-top:0">Your build stays in this browser. To move it, copy the code here and import it on the other device.</p>' +
       '<textarea id="code" aria-label="Share code" readonly autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">' + esc(APP.exportCode(S)) + '</textarea><div class="act" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" data-act="copy">Copy code</button></div>' +
@@ -1369,11 +1370,9 @@
     const again = '<div class="panel o5"><h2>Set up again</h2><div class="sact">' +
       '<div><p class="small">Go through the first-time setup to update everything at once. Your current ranks are the starting point.</p><button class="btn sec2" data-act="runSetup">Open setup</button></div>' +
       '<div><p class="small">Clear your ranks, resources and progress in this browser, then open the setup. Settings and appearance stay.</p><button class="btn red" data-act="reset">' + (renderSettings.armed ? 'Tap again to clear' : 'Start fresh') + '</button></div></div></div>';
-    // Experimental: its own section, never in the setup. Players opt in here.
-    const exp = '<div class="panel o6" id="experimental"><h2>Experimental</h2><p class="small" style="margin-top:0">Changes still being tested. They\'re off unless you turn them on here.</p><div class="form">' +
-      sel('s-fight', 'expFight', 'Experimental fight rules', 'fightRules', [['0', 'Off'], ['1', 'On']], st.expFight ? '1' : '0') + '</div></div>';
+    // Experimental features get their own panel here (never in the setup); none at the moment (the fight rules became the default in 2.5.0).
     const look = lookPanel().replace('<div class="panel"><h2>Appearance', '<div class="panel o2"><h2>Appearance').replace('<div class="panel"><h2>Accessibility', '<div class="panel o3"><h2>Accessibility');
-    main.innerHTML = '<div class="setg"><div class="scol">' + play + build + '</div><div class="scol">' + look + again + exp + '</div></div>';
+    main.innerHTML = '<div class="setg"><div class="scol">' + play + build + '</div><div class="scol">' + look + again + '</div></div>';
   }
   // A note under "Hours the game is open per day" above 16: the forecast keeps checking in and buying overnight too.
   const LIVE_WARN_AT = 16, LIVE_WARN = 'With the game open this long, the forecast also assumes you check in and buy upgrades around the clock, overnight too. If you sleep, expect progress to be a little slower.';
@@ -1436,7 +1435,7 @@
       ['checkin', 'Hours between check-ins', '<p>How often you stop by to smelt, craft and buy. The forecast checks in at this pace all day.</p><ul class="list"><li>Until a bar has auto refining, the smelter holds 20 bars, so long gaps waste ore.</li><li>Offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders), and the forecast counts that.</li><li>Set your longest time away separately (Your typical day → Custom).</li></ul>'],
       ['founder', 'Founder account', '<p>Founder accounts earn offline for up to <b>24 h</b>, others <b>12 h</b>. It only changes the forecast when you\'re away longer than that at once.</p>'],
       ['gems', 'Gems', '<ul class="list"><li><b>Don\'t spend gems</b>: plan without gem upgrades.</li><li><b>Minimum for goal</b>: only as many gems as it takes to reach your goal in time (needs Wave 100 or Wave 500 as the goal).</li><li><b>All gem upgrades</b>: max every gem upgrade.</li><li><b>Custom</b>: spend up to the number of gems you enter.</li></ul>'],
-      ['fightRules', 'Experimental fight rules', '<p>Fights as players and recordings show them: the enemy\'s first swing lands as it reaches you, even if your first hit kills it, and a killing blow can still lifesteal (unless that swing already took you to 0).</p><ul class="list"><li><b>Off</b> (recommended for now): the planner\'s tested rules.</li><li><b>On</b>: Min/Max Wave Reach, the forecast and Upgrade Priority use the new rules. Defence (armor, dodge, health) counts for more.</li><li>Your dodge counts for a bit more against enemy swings, to match how often enemies actually land hits in recordings.</li><li>Checked against recordings and players\' best waves; offline runs still come out a little low. If it looks off for your build, tell us on the Feedback tab.</li></ul>'],
+      ['fightRules', 'Fight rules', '<p>How fights are worked out for Min/Max Wave Reach, the forecast and Upgrade Priority.</p><ul class="list"><li><b>Current</b> (recommended): fights as recordings show them. The enemy\'s swing lands first when it reaches you and on any tie, even if your hit kills it, and a killing blow can still lifesteal. Your dodge counts for a bit more against enemy swings. Checked against a full recorded run and players\' runs.</li><li><b>Old</b>: the rules used up to 2.4.2. Defence counts for less and runs come out longer. Use it only if Current looks off for your build, and tell us on the Feedback tab.</li></ul>'],
       ['tap', 'Tap ore nodes while watching', '<p>Yes if you tap ore nodes while you watch. It helps early, when Auto Mine only picks up some nodes, and matters little once Auto Mine is high.</p>'],
       ['numFmt', 'Number format', '<p>Pick the same as <b>Notation</b> under Numbers in the game\'s settings.</p><ul class="list"><li><b>Standard</b>: 123m, 1.23b.</li><li><b>Scientific</b>: 1.23e8, 1.23e9 (from a million up).</li><li><b>Engineering</b>: 123e6, 1.23e9 (powers of 3).</li></ul><p>You can type numbers any way: <b>1500000</b>, <b>1.5m</b>, <b>1.5e6</b> or <b>1.5E+6</b>.</p>']], 'settings'],
     ['Feedback tab', [
@@ -1519,7 +1518,7 @@
       ['Resources', 'Ore', Object.entries(w.ores || {}).map(([k, v]) => (theme().bars[k] || k) + ' ' + int(v)).join(', ') || 'none'],
       ['Resources', 'Bars', Object.entries(w.bars || {}).map(([k, v]) => (k === 'gem' ? 'Gem' : theme().bars[k] || k) + ' ' + int(v)).join(', ') || 'none'],
       ['Settings', 'Goal', (APP.GOALS[st.goal] || {}).label || String(st.goal)],
-      ['Settings', 'Playstyle', 'day: ' + ((APP.DAYS.find(d => d[0] === st.dayPreset) || ['', 'Custom'])[1]) + ' (' + (st.liveHours ?? '') + ' h live a day, check-ins every ' + (st.checkInH ?? '') + ' h, up to ' + (st.awayH ?? APP.DAY_AWAY) + ' h away), catch snowflakes by hand: ' + (st.catchByHand ? 'yes' : 'no') + ', tap ore nodes: ' + (st.tapNodes !== false ? 'yes' : 'no') + ', founder: ' + (st.founder ? 'yes' : 'no') + ', fight rules: ' + (st.expFight ? 'experimental' : 'current') + ', snowflake plan: ' + (st.snowOrder === 'passives' ? 'passives first' : st.snowOrder === 'value' ? 'fastest to W500' : 'automatic') + ', rewards: ' + (st.rwReveal === 'all' ? 'show everything' : 'surprise, highest world unlocked: World ' + (+st.rwWorlds || 4))],
+      ['Settings', 'Playstyle', 'day: ' + ((APP.DAYS.find(d => d[0] === st.dayPreset) || ['', 'Custom'])[1]) + ' (' + (st.liveHours ?? '') + ' h live a day, check-ins every ' + (st.checkInH ?? '') + ' h, up to ' + (st.awayH ?? APP.DAY_AWAY) + ' h away), catch snowflakes by hand: ' + (st.catchByHand ? 'yes' : 'no') + ', tap ore nodes: ' + (st.tapNodes !== false ? 'yes' : 'no') + ', founder: ' + (st.founder ? 'yes' : 'no') + ', fight rules: ' + (st.oldFight ? 'old' : 'current') + ', snowflake plan: ' + (st.snowOrder === 'passives' ? 'passives first' : st.snowOrder === 'value' ? 'fastest to W500' : 'automatic') + ', rewards: ' + (st.rwReveal === 'all' ? 'show everything' : 'surprise, highest world unlocked: World ' + (+st.rwWorlds || 4))],
       ['Settings', 'Gems', ({ none: 'Don\'t spend gems', min: 'Minimum for goal', all: 'All gem upgrades', custom: 'Custom, up to ' + int(+st.gemCustom || 0) })[st.gems] || String(st.gems)],
     );
     if (st.look) rows.push(['Settings', 'Appearance', 'Theme ' + (L.theme || 'event') + ', text size ' + (L.textSize || 1) + ', font ' + (L.font || 'atkinson') + ', motion ' + (L.motion || 'system') + ', high contrast ' + (L.contrast ? 'on' : 'off') + ', colour-blind ' + (L.cvd || 'off') + ', extra spacing ' + (L.spacing ? 'on' : 'off')]);
@@ -2090,7 +2089,7 @@
         if (S.setupDone) refreshPriorities(); changed(); return;
       }
       if (k === 'liveHours' || k === 'checkInH' || k === 'awayH') { if (S.settings.awayH == null) S.settings.awayH = APP.DAY_AWAY; S.settings.dayPreset = 'custom'; }
-      if (k === 'liveHours') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'checkInH') v = Math.max(0.5, +v || 6); else if (k === 'awayH') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'catchByHand' || k === 'tapNodes' || k === 'founder' || k === 'expFight') v = v === '1'; else if (k === 'gemCustom') v = Math.max(0, Math.round(+v || 0));
+      if (k === 'liveHours') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'checkInH') v = Math.max(0.5, +v || 6); else if (k === 'awayH') v = Math.max(0, Math.min(24, +v || 0)); else if (k === 'catchByHand' || k === 'tapNodes' || k === 'founder' || k === 'oldFight') v = v === '1'; else if (k === 'gemCustom') v = Math.max(0, Math.round(+v || 0));
       S.settings[k] = v; if (S.setupDone) refreshPriorities(); done({ noRender: !document.getElementById('fly').hidden }); return;
     }
     if (el.dataset.save) {

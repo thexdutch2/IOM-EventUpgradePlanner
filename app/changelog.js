@@ -6,6 +6,22 @@
   const APP = g.APP = g.APP || {};
   APP.CHANGELOG = [
     {
+      version: '2.5.0',
+      date: '2026-12-12',
+      items: {
+        new: [
+          'Fight rules setting (Settings, Planning): switch back to the old fight rules if the new ones look off for your build.'
+        ],
+        improved: [
+          'Rebalanced fights to line up more closely with real gameplay, with the assistance of full recorded runs and build submissions. Wave Reach, the forecast and Upgrade Priority are still estimates, but should sit closer to your actual runs.'
+        ],
+        fixed: [
+          'Slightly adjusted bar crafting times to better align with the in-game values.',
+          'Snowy Warehouse and Enchanted Coal now show their in-game icons.'
+        ]
+      }
+    },
+    {
       version: '2.4.2',
       date: '2026-12-11',
       items: {

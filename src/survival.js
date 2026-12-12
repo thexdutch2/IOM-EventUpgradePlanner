@@ -25,7 +25,7 @@
     const pInt = offline ? Math.max(1, p.atkTime / spd) : p.atkTime / spd;
     const eInt = offline ? Math.max(1, e.atkTime / spd) : e.atkTime / spd;
     const minHit = d.minHitDamage;
-    const pHit = 1 - Math.max(0, e.dodge - p.acc) / 100;
+    const pHit = EP.playerHitChance(p, e);
     const c = Math.min(1, p.critCh / 100);
     const b = Math.max(minHit, p.atk - e.armor), cb = b * p.critDmg;
     const S1 = pHit * b * (1 + c * (p.critDmg - 1)), S2 = pHit * b * b * (1 - c + c * p.critDmg * p.critDmg);

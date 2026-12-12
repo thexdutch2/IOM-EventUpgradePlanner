@@ -7,7 +7,7 @@
     return {
       v: 1, save: s,
       wallet: { coins: 0, snow: 0, gems: 0, ores: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 }, bars: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, gem: 0 } },
-      settings: { goal: 'normal100', goalPinned: false, dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, expFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
+      settings: { goal: 'normal100', goalPinned: false, dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, oldFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
         look: { theme: 'event', textSize: 1, font: 'atkinson', contrast: false, cvd: false, motion: 'system', spacing: false, numFmt: 'standard' } },
       ui: { tab: 'plan' }, setupDone: false
     };
@@ -112,7 +112,7 @@
   // Build-only code for the Share tab: the save, resources and the planning settings. No appearance or accessibility settings.
   APP.shareCode = function (S) {
     const st = S.settings;
-    const settings = { goal: st.goal, dayPreset: st.dayPreset, liveHours: st.liveHours, checkInH: st.checkInH, awayH: st.awayH, gems: st.gems, gemCustom: st.gemCustom || 0, catchByHand: st.catchByHand, tapNodes: st.tapNodes !== false, expFight: !!st.expFight, snowOrder: st.snowOrder || 'auto', snowV2: true, founder: !!st.founder };
+    const settings = { goal: st.goal, dayPreset: st.dayPreset, liveHours: st.liveHours, checkInH: st.checkInH, awayH: st.awayH, gems: st.gems, gemCustom: st.gemCustom || 0, catchByHand: st.catchByHand, tapNodes: st.tapNodes !== false, oldFight: !!st.oldFight, snowOrder: st.snowOrder || 'auto', snowV2: true, founder: !!st.founder };
     const json = JSON.stringify({ v: 1, save: S.save, wallet: S.wallet, settings, log: APP.cleanLog(S.log) });
     return 'EP2:' + btoa(unescape(encodeURIComponent(json)));
   };
@@ -140,7 +140,7 @@
   APP.goalSpec = S => APP.GOALS[S.settings.goal] || APP.GOALS.normal100;
   APP.plannerInput = function (S, now) {
     const st = S.settings;
-    if (EP.data.core) { EP.data.core.contactEnemyFirst = EP.data.core.lifestealOnKill = !!st.expFight; EP.data.core.dodgeMult = st.expFight ? (EP.data.core.expDodgeMult || 1) : 1; }   // same rules on the page as in the worker
+    if (EP.data.core) EP.setFightRules(!!st.oldFight);   // same rules on the page as in the worker
     const share = Math.min(1, Math.max(0, (+st.liveHours || 0) / 24));
     return {
       hold: S.setupDone && EP.unplacedBoonPicks(S.save) > 0,
@@ -149,7 +149,7 @@
       settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), awayH: Math.max(0, Math.min(24, st.awayH == null ? APP.DAY_AWAY : +st.awayH || 0)), gems: st.gems, gemCustom: Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
         manualMine: st.tapNodes !== false ? share * ((EP.data.refining && EP.data.refining.manualTap) || 0.5) : 0,   // taps on nodes Auto Mine skipped, live hours only
         offlineCapH: st.founder ? 24 : 12,   // offline progress stops after this long away (founders 24 h)
-        expFight: !!st.expFight,   // Experimental fight rules (Settings): enemies strike first on contact, killing blows can lifesteal
+        oldFight: !!st.oldFight,   // Settings 'Fight rules': Old = the rules up to 2.4.2 (core.fightRules.old)
         ...APP.snowPlan(APP.goalSpec(S), st.snowOrder) }
     };
   };
