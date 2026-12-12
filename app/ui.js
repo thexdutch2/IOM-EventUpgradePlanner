@@ -750,15 +750,85 @@
   }
 
   // ---------- fight tab
-  // Live and offline run ends as one weighted sample (weight = share of the day played live / offline).
+  // Weight each mode's empirical distribution by the hours spent in that mode.
   function runMix(mc) {
-    const share = Math.min(1, Math.max(0, (+S.settings.liveHours || 0) / 24)), pts = [];
-    if (share > 0) mc.live.ends.forEach(v => pts.push([v, share / mc.live.ends.length]));
-    if (share < 1) mc.off.ends.forEach(v => pts.push([v, (1 - share) / mc.off.ends.length]));
-    pts.sort((a, b) => a[0] - b[0]);
-    const tot = pts.reduce((a, p) => a + p[1], 0); let c = 0; const qs = {};
-    for (const [v, w] of pts) { const before = c / tot; c += w; for (const [k, f] of [['p10', 0.1], ['p50', 0.5], ['p90', 0.9]]) if (qs[k] == null && c / tot >= f) qs[k] = v; }
-    return Object.assign({ pts, min: pts[0][0], max: pts[pts.length - 1][0], mean: pts.reduce((a, p) => a + p[0] * p[1], 0) / tot, parts: (share > 0) + (share < 1) }, qs);
+    const liveHours = Math.min(24, Math.max(0, +S.settings.liveHours || 0));
+    const counts = new Map();
+    let runs = 0;
+    for (const [mode, hours] of [['live', liveHours], ['off', 24 - liveHours]]) {
+      if (!hours) continue;
+      for (const wave of mc[mode].ends) {
+        if (!counts.has(wave)) counts.set(wave, { live: 0, off: 0 });
+        counts.get(wave)[mode]++;
+        runs++;
+      }
+    }
+    const probability = (live, off) =>
+      (liveHours * live / mc.live.ends.length + (24 - liveHours) * off / mc.off.ends.length) / 24;
+    const waves = [...counts.keys()].sort((a, b) => a - b);
+    const groups = [], quartiles = [];
+    let live = 0, off = 0;
+    for (const wave of waves) {
+      const count = counts.get(wave);
+      live += count.live;
+      off += count.off;
+      const cumulative = probability(live, off);
+      while (quartiles.length < 3 && cumulative + Number.EPSILON >= (quartiles.length + 1) / 4) {
+        quartiles.push(wave);
+      }
+      const low = 5 * Math.floor((wave - 1) / 5) + 1;
+      let group = groups[groups.length - 1];
+      if (!group || group.low !== low) {
+        group = { low, high: low + 4, waves: Array(5).fill(0), probability: 0, cumulative: 0 };
+        groups.push(group);
+      }
+      const mass = probability(count.live, count.off);
+      group.waves[wave - low] = mass;
+      group.probability += mass;
+      group.cumulative = cumulative;
+    }
+    return { groups, runs, min: waves[0], q1: quartiles[0], p50: quartiles[1], q3: quartiles[2], max: waves[waves.length - 1] };
+  }
+
+  function finishWaveCharts(q) {
+    const groups = q.groups;
+    const peakWave = Math.max(...groups.map(group => Math.max(...group.waves)));
+    const peakGroup = Math.max(...groups.map(group => group.probability));
+    const percent = p => p < 0.0001 ? '&lt;0.01%' : Math.round((p + Number.EPSILON) * 10000) / 100 + '%';
+
+    // The plot spans the table body. Its points sit at the centers of the equal-height range rows.
+    const marks = [];
+    let previous;
+    for (const [index, group] of groups.entries()) {
+      const x = (100 * group.probability / peakGroup) + '%';
+      const y = (100 * (index + 0.5) / groups.length) + '%';
+      if (previous && previous.high + 1 === group.low) {
+        marks.push('<line x1="' + previous.x + '" y1="' + previous.y + '" x2="' + x + '" y2="' + y + '"/>');
+      }
+      marks.push('<circle cx="' + x + '" cy="' + y + '" r="3.5"><title>Waves ' + group.low + '–' + group.high + ' · ' + percent(group.probability) + '</title></circle>');
+      previous = { x, y, high: group.high };
+    }
+    const plot = '<td rowspan="' + groups.length + '" class="wave-plot"><div><svg aria-hidden="true">' + marks.join('') + '</svg></div></td>';
+    const rows = groups.map((group, index) => {
+      const cells = group.waves.map((mass, offset) => {
+        if (!mass) return '<td></td>';
+        const wave = group.low + offset, intensity = mass / peakWave;
+        return '<td><span class="wave-square" style="--intensity:' + (100 * intensity) + '%;--number:' + (intensity < 0.45 ? 'white' : '#091521') +
+          '" title="Wave ' + wave + ' · ' + percent(mass) + '">' + wave + '<span class="sr"> · ' + percent(mass) + '</span></span></td>';
+      }).join('');
+      return '<tr><th scope="row">' + group.low + '–' + group.high + '<span class="sr"> · ' + percent(group.probability) + ' of finishes</span></th>' +
+        cells + (index === 0 ? plot : '') + '<td class="wave-cumulative">' + percent(group.cumulative) + '</td></tr>';
+    }).join('');
+    const summary = [['Min', q.min], ['Q1', q.q1], ['Median', q.p50], ['Q3', q.q3], ['Max', q.max]];
+    return '<div class="wave-context"><span>' + int(q.runs) + ' simulated runs</span><span>Your best <b>W' + (S.save.bestWave || 1) + '</b></span></div>' +
+      '<div class="wave-scroll"><table class="wave-grid"><caption class="sr">Finish waves, probability per five-wave range, and cumulative share of finishes</caption>' +
+      '<colgroup><col class="wave-range-col"><col span="5" class="wave-square-col"><col><col class="wave-cumulative-col"></colgroup>' +
+      '<thead><tr><th scope="col"><span class="sr">Wave range</span></th><th colspan="4"></th>' +
+      '<th scope="col"><span class="wave-king" role="img" aria-label="Snow King" title="Snow King · every fifth wave">' + APP.icon('snowking') + '</span></th>' +
+      '<th scope="col" class="wave-pmf-heading">PMF <span class="wave-axis"><span>0%</span><span>' + percent(peakGroup) + '</span></span></th>' +
+      '<th scope="col" class="wave-cumulative" title="Chance of finishing at or below the last wave in this range">Cumulative</th></tr></thead><tbody>' + rows +
+      '</tbody></table></div><div class="wave-scale">Chance per wave <span>0%</span><i></i><span>' + percent(peakWave) + '</span></div>' +
+      '<dl class="wave-summary">' + summary.map(([name, wave]) => '<div><dt>' + name + '</dt><dd>W' + wave + '</dd></div>').join('') + '</dl>';
   }
   function renderFight() {
     const st = EP.computeStats(S.save), pn = EP.panel(st), mc = res('mc'), rk = res('rank'), d = EP.data;
@@ -792,32 +862,10 @@
       '<div class="scroll"><table class="etab"><thead><tr><th>Stat</th>' + (hasDeb ? '<th class="deb">Your debuffs</th>' : '') + list.map(o => '<th>' + esc(o.def.name) + '</th>').join('') + '</tr></thead><tbody>' +
       rows.map(([lab, f, deb]) => '<tr><th scope="row">' + lab + '</th>' + (hasDeb ? '<td class="deb">' + (deb || '') + '</td>' : '') + list.map(o => '<td>' + esc(f(o.x)) + '</td>').join('') + '</tr>').join('') +
       '</tbody></table></div></div>';
-    // run reach: one distribution, live runs and offline (tick-replayed) runs mixed by hours played live per day
-    let reach = '<div class="panel f3"><h2>Min/Max Wave Reach' + hlp('reach') + '</h2>' + expNote();
+    let reach = '<div class="panel f3"><h2>Wave Reach' + hlp('reach') + '</h2>' + expNote();
     const q = mc ? runMix(mc) : null;
-    if (q) {
-      // one block per wave when the range is short, else 40 equal blocks; colour by share of runs:
-      // green = most common waves covering 60% of runs, yellow = the next ones up to 95%, red = the rest (incl. never seen)
-      const lo = q.min, hi = q.max, span = hi - lo + 1, nb = Math.min(40, span), bw = span / nb;
-      const cnt = new Array(nb).fill(0); q.pts.forEach(([v, wt]) => { cnt[Math.min(nb - 1, Math.floor((v - lo) / bw))] += wt; });
-      const sm = nb > 12 ? cnt.map((c, i) => ((cnt[i - 1] ?? c) + 2 * c + (cnt[i + 1] ?? c)) / 4) : cnt;   // light smoothing for wide ranges only
-      const tot = sm.reduce((x, y) => x + y, 0), cls = new Array(nb).fill('r'); let cum = 0;
-      sm.map((c, i) => [c, i]).sort((x, y) => y[0] - x[0]).forEach(([c, i]) => { if (!c) return; const before = cum / tot; cls[i] = before < 0.6 ? 'g' : before < 0.95 ? 'y' : 'r'; cum += c; });
-      const pos = v => Math.max(0, Math.min(100, (v - lo + 0.5) / span * 100));
-      const best = S.save.bestWave || 1;
-      const pin = (v, row, cl, text) => { const x = pos(v), al = x > 72 ? 'r' : x < 28 ? 'l' : 'c';
-        return '<span class="pin ' + cl + ' ' + al + '" style="left:' + x + '%;--row:' + row + '"><span>' + text + '</span></span>'; };
-      const big = nb === span && nb <= 12;   // short range: each block names its wave and share
-      const pct = c => (c * 100 < 1 && c ? '<1' : Math.round(c * 100)) + '%';
-      const blocks = cnt.map((c, i) => { const w0 = Math.round(lo + i * bw), w1 = Math.round(lo + (i + 1) * bw) - 1;
-        return '<i class="' + cls[i] + '" title="W' + w0 + (w1 > w0 ? '–W' + w1 : '') + ': ' + (c * 100).toFixed(1) + '% of runs">' + (big ? 'W' + w0 + ' · ' + pct(c) : '') + '</i>'; }).join('');
-      reach += '<div class="rr"><div class="rrh"><span class="rrn"><span>Lowest <b>W' + q.min + '</b></span><span>Average <b>W' + Math.round(q.mean) + '</b></span><span>Highest <b>W' + q.max + '</b></span></span>' +
-        '<span class="rrd">Estimate based on ' + int(mc.n * q.parts) + ' simulated runs of current build.</span></div>' +
-        '<div class="strip' + (big ? ' big' : '') + '" role="img" aria-label="Most runs end between W' + q.p10 + ' and W' + q.p90 + '">' + blocks + '</div>' +
-        '<div class="pins">' + pin(q.mean, 0, 'avg', 'Average W' + Math.round(q.mean)) + pin(Math.min(Math.max(best, lo), hi), 1, 'best', 'Your best W' + best + (best > hi ? ' (above all runs)' : '')) + '</div></div>' +
-        '<div class="legend"><span><i class="g"></i>Most likely (60% of runs)</span><span><i class="y"></i>Possible (next 35%)</span><span><i class="r"></i>Unlikely or never seen</span></div>';
-    } else reach += '<p><span class="busy"></span>Simulating runs…</p>';
-    if (mc && S.save.run === 'corrupted' && runMix(mc).max > ROUGH_FROM) reach += '<p class="note p500n">Runs past W650 are a ballpark: we don\'t have enough player data there yet.</p>';
+    reach += q ? finishWaveCharts(q) : '<p><span class="busy"></span>Simulating runs…</p>';
+    if (q && S.save.run === 'corrupted' && q.max > ROUGH_FROM) reach += '<p class="note p500n">Runs past W650 are a ballpark: we don\'t have enough player data there yet.</p>';
     reach += '</div>';
     main.innerHTML = '<div class="fight">' + you + enemy + reach + '<div class="f4">' + refineryStatCard(rk) + trainingStatCard(rk) + snowStatCard(rk) + giftStatCard() + '</div></div>';
   }
@@ -1410,7 +1458,7 @@
       ['forecast', 'Forecast', '<p>When you\'ll likely reach your goal if you follow the plan and play as your Playstyle settings say.</p><ul class="list"><li>It\'s an estimate: keep checking in and it stays close.</li><li>Built to get you every reward up to <b>Wave 500</b>. Past about <b>Wave 650</b> there isn\'t enough player data yet, so those numbers are a ballpark, marked with ~.</li></ul>'],
       ['corrupt', 'Corruption', '<p>At Wave 100 in the normal run you can corrupt. The normal run has no rewards past Wave 100, so corrupt soon after. Your goal becomes Wave 500.</p><ul class="list"><li><b>Resets</b>: refinery, training tree, boons, snowflake upgrades (except Auto Catch), pets, coins, snowflakes and bars.</li><li><b>Kept</b>: gems, gem bars and gem upgrades.</li><li><b>Before you corrupt</b>: <b>Corrupt my run</b> asks for your snowflakes and shows how many Auto Catch ranks to buy first, since Auto Catch is kept.</li></ul><p>The corrupted run is harder, but the event runs 1.3x faster and gives more boon picks. It adds a new bar (Holly, from Wave 51), two training rows and Blizzard, and Coal Sprite becomes worth buying.</p><p>After buying the Auto Catch ranks in game, tap I bought them and the planner updates your rank.</p>']], 'plan'],
     ['Stats tab', [
-      ['reach', 'Min/Max Wave Reach', '<p>The planner plays your build many times, because crits, dodges and spawns change every run.</p><ul class="list"><li><b>Min</b> is an unlucky run, <b>Max</b> a lucky one; most end in between.</li><li><b>Live</b> runs (game open) usually go a little further than <b>offline</b> runs (game closed).</li></ul>'],
+      ['reach', 'Wave Reach', '<p>Each square is a wave where a simulated run finished. Brighter squares mean more finishes. The Snow King marks every fifth wave.</p><p>Each PMF dot shows the chance of finishing anywhere in its row. The cumulative percentage includes that row and all earlier waves. Both use your live and offline hours.</p><p>Min and Max are the lowest and highest waves seen. Q1, Median and Q3 are the first waves at which the share of runs finishing at or below that wave reaches 25%, 50% and 75%.</p>'],
       ['statCards', 'Refinery, Training and Snowflakes cards', '<p>One card each: <b>income</b> at the top, then a row per upgrade group.</p><ul class="list"><li><b>Levels</b>: bought out of the most you can have this run (78/120).</li><li><b>Spent</b>: what the levels you own cost.</li><li><b>To max</b>: what the rest would cost (✓ when maxed).</li><li>Below each table: how many upgrades will be maxed by event end at today\'s income, whatever your goal.</li></ul><p>Refinery has a row per bar type, with its income under the name (<i>manual</i> while you still smelt it by hand). The gem row is in gems (15 per gem bar), counts only the gems and gem bars you hold, and sits next to the gems your event rewards have given you so far.</p><p>Snowflakes also shows how many flakes fall per hour, the golden and rainbow chances, and what an average caught flake is worth.</p><p>"Maxed by event end" assumes today\'s income until the event ends and finishes the cheapest upgrades first. Income grows as you buy, so it errs low. In the normal run it still counts to the event end, though corrupting resets the refinery, training tree and snowflake upgrades (except Auto Catch).</p>'],
       ['gifts', 'Gifts', '<p>Gifts appear in place of an event ore, one at a time, and have to be tapped. Claiming one starts a <b>2 hour</b> timer for the next (shorter at corrupted event speed), offline too.</p><ul class="list"><li>Log gifts you claim in <b>Check in</b>; the timer starts from that check-in.</li><li>The <b>Gifts</b> card on the Stats tab shows when the next should be ready, how many you\'ve logged, and how many could have spawned this event.</li></ul><p>The game shows no timer, so the planner keeps one for you. Auto Mine won\'t pick up gifts. "Could have spawned" assumes the first timer started at the event start and every gift was claimed the moment it appeared. Only gifts you log are counted, from the first one you log. The count starts again each event.</p>']], 'fight'],
     ['Refinery tab', [
@@ -1436,7 +1484,7 @@
       ['checkin', 'Hours between check-ins', '<p>How often you stop by to smelt, craft and buy. The forecast checks in at this pace all day.</p><ul class="list"><li>Until a bar has auto refining, the smelter holds 20 bars, so long gaps waste ore.</li><li>Offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders), and the forecast counts that.</li><li>Set your longest time away separately (Your typical day → Custom).</li></ul>'],
       ['founder', 'Founder account', '<p>Founder accounts earn offline for up to <b>24 h</b>, others <b>12 h</b>. It only changes the forecast when you\'re away longer than that at once.</p>'],
       ['gems', 'Gems', '<ul class="list"><li><b>Don\'t spend gems</b>: plan without gem upgrades.</li><li><b>Minimum for goal</b>: only as many gems as it takes to reach your goal in time (needs Wave 100 or Wave 500 as the goal).</li><li><b>All gem upgrades</b>: max every gem upgrade.</li><li><b>Custom</b>: spend up to the number of gems you enter.</li></ul>'],
-      ['fightRules', 'Experimental fight rules', '<p>Fights as players and recordings show them: the enemy\'s first swing lands as it reaches you, even if your first hit kills it, and a killing blow can still lifesteal (unless that swing already took you to 0).</p><ul class="list"><li><b>Off</b> (recommended for now): the planner\'s tested rules.</li><li><b>On</b>: Min/Max Wave Reach, the forecast and Upgrade Priority use the new rules. Defence (armor, dodge, health) counts for more.</li><li>Your dodge counts for a bit more against enemy swings, to match how often enemies actually land hits in recordings.</li><li>Checked against recordings and players\' best waves; offline runs still come out a little low. If it looks off for your build, tell us on the Feedback tab.</li></ul>'],
+      ['fightRules', 'Experimental fight rules', '<p>Fights as players and recordings show them: the enemy\'s first swing lands as it reaches you, even if your first hit kills it, and a killing blow can still lifesteal (unless that swing already took you to 0).</p><ul class="list"><li><b>Off</b> (recommended for now): the planner\'s tested rules.</li><li><b>On</b>: Wave Reach, the forecast and Upgrade Priority use the new rules. Defence (armor, dodge, health) counts for more.</li><li>Your dodge counts for a bit more against enemy swings, to match how often enemies actually land hits in recordings.</li><li>Checked against recordings and players\' best waves; offline runs still come out a little low. If it looks off for your build, tell us on the Feedback tab.</li></ul>'],
       ['tap', 'Tap ore nodes while watching', '<p>Yes if you tap ore nodes while you watch. It helps early, when Auto Mine only picks up some nodes, and matters little once Auto Mine is high.</p>'],
       ['numFmt', 'Number format', '<p>Pick the same as <b>Notation</b> under Numbers in the game\'s settings.</p><ul class="list"><li><b>Standard</b>: 123m, 1.23b.</li><li><b>Scientific</b>: 1.23e8, 1.23e9 (from a million up).</li><li><b>Engineering</b>: 123e6, 1.23e9 (powers of 3).</li></ul><p>You can type numbers any way: <b>1500000</b>, <b>1.5m</b>, <b>1.5e6</b> or <b>1.5E+6</b>.</p>']], 'settings'],
     ['Feedback tab', [

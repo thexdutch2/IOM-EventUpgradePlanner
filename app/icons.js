@@ -21,6 +21,7 @@
     crate: ['............', '.KKKKKKKKKK.', '.KNNNNNNNNK.', '.KNnNNNNnNK.', '.KNNnNNnNNK.', '.KNNNnnNNNK.', '.KNNNnnNNNK.', '.KNNnNNnNNK.', '.KNnNNNNnNK.', '.KNNNNNNNNK.', '.KKKKKKKKKK.', '............'],
     anvil: ['............', '............', '.KKKKKKKKKK.', 'KSSSSSSSSSSK', '.KKSSSSSSKK.', '...KSSSSK...', '...KSSSSK...', '..KSSSSSSK..', '.KSSSSSSSSK.', '.KKKKKKKKKK.', '............', '............'],
     ingot: ['............', '............', '......KKKK..', '....KKXXXXK.', '..KKXXWXXXK.', '.KXXXWXXXK..', 'KXXXWXXXK...', 'KXXWXXXK....', 'KxXXXXK.....', '.KxxKK......', '..KK........', '............'],
+    snowking: ['.....YY.....', '..Y..YY..Y..', '..YYyYYyYY..', '..KYYYYYYK..', '...KWWWWK...', '..KWWWWWSK..', '..KWKWWKSK..', '..KWWOOWSK..', '...KWWWSK...', '..KcCCCCcK..', '.KSSWWWWSSK.', '..KKKKKKKK..'],
     snow: ['.....KK.....', '...K.CK.K...', '....KCCK....', '.K..KCCK..K.', '.CKKKCCKKKC.', 'KCCCCWWCCCCK', 'KCCCCWWCCCCK', '.CKKKCCKKKC.', '.K..KCCK..K.', '....KCCK....', '...K.CK.K...', '.....KK.....'],
     gem: ['............', '..KKKKKKKK..', '.KCWCCCCWCK.', 'KCCCCCCCCCCK', 'KKKKKKKKKKKK', '.KCCWCCCCCK.', '..KCCWCCCK..', '...KCCCCK...', '....KCCK....', '.....KK.....', '............', '............'],
     bell: ['.....KK.....', '....KYYK....', '...KYYYYK...', '..KYYWYYYK..', '..KYWYYYYK..', '..KYYYYYYK..', '.KYYYYYYYYK.', 'KYYYYYYYYYYK', 'KKKKKKKKKKKK', '.....KYK....', '......K.....', '............'],

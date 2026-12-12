@@ -264,7 +264,6 @@ textarea{font-family:ui-monospace,monospace;font-size:calc(14px*var(--fs,1));min
 .gsh{margin:0 0 8px;align-items:baseline}
 .plan .panel{margin:0}
 @media(max-width:899px){.plan{display:flex;flex-direction:column;align-items:stretch}.plan .pc,.plan .ptop{display:contents}.o1{order:1}.o2{order:2}.o3{order:3}.o4{order:4}}
-.strip{margin-bottom:6px}
 /* fight tab: Your Stats | Enemy Stats, then Run Reach across both */
 .fight{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:stretch}
 .fight .f2{display:flex;flex-direction:column}
@@ -281,39 +280,37 @@ textarea{font-family:ui-monospace,monospace;font-size:calc(14px*var(--fs,1));min
 .etab tbody th{text-align:left;font-weight:400;color:var(--mute)}
 .etab td{font-variant-numeric:tabular-nums}
 .etab .deb{color:var(--redT);font-weight:700;border-right:2px solid var(--edge)}
-.rr{margin-top:12px}
-.rrh{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:baseline}
-.rrn{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:calc(15px*var(--fs,1));color:var(--mute)}
-.rrn b{color:var(--ink);font-size:calc(18px*var(--fs,1))}
-.strip{position:relative;display:flex;height:34px;margin-top:6px;border:2px solid var(--bord);border-radius:6px;overflow:hidden;background:#000}
-.strip i{flex:1 1 0;display:block}
 .g{background:var(--sg)}.y{background:var(--sy)}.r{background:var(--sr)}
-.strip em{position:absolute;top:0;bottom:0;width:4px;margin-left:-2px}
-em.avg{background:#fff;box-shadow:0 0 0 1px #000}
-em.best{background:#5fd6f0;box-shadow:0 0 0 1px #000}
-.ax{display:flex;justify-content:space-between;font-size:calc(14px*var(--fs,1));color:var(--mute);margin-top:2px}
-.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:10px;font-size:calc(14px*var(--fs,1));color:var(--mute)}
-.legend span{display:inline-flex;align-items:center;gap:6px}
-.legend i{width:16px;height:16px;border-radius:3px;display:inline-block;border:1px solid var(--bord)}
-.legend em{position:static;display:inline-block;width:4px;height:16px}
 .scroll{overflow-x:auto;max-width:100%}
-.strip{gap:2px;padding:2px;height:36px}
-.strip i{border-radius:2px}
-.wl{display:flex;gap:2px;padding:0 2px;margin-top:2px}
-.wl span{flex:1 1 0;text-align:center;font-size:calc(14px*var(--fs,1));color:var(--mute);line-height:1.2}
-.wl b{display:block;color:var(--ink)}
-.pins{position:relative;height:56px;margin-top:2px}
-.pin{position:absolute;top:calc(var(--row) * 26px);height:24px;width:0}
-.pin::before{content:"";position:absolute;left:-1px;bottom:100%;width:3px;height:calc(var(--row) * 26px + 8px);background:currentColor}
-.pin span{position:absolute;top:0;white-space:nowrap;font-size:calc(14px*var(--fs,1));font-weight:700;padding:1px 8px;border-radius:4px;color:#0e0c12;background:currentColor}
-.pin span{background:none}
-.pin.avg{color:#fff}.pin.best{color:#5fd6f0}
-.pin span{color:#0e0c12}
-.pin.avg span{background:#fff}.pin.best span{background:#5fd6f0}
-.pin.c span{transform:translateX(-50%)}.pin.r span{transform:translateX(-100%)}.pin.l span{transform:translateX(-4px)}
-.pin::before{z-index:1}.pin span{z-index:2}
-.strip.big{height:46px}
-.strip.big i{display:flex;align-items:center;justify-content:center;font-style:normal;font-weight:700;font-size:calc(15px*var(--fs,1));color:#0e0c12;white-space:nowrap;overflow:hidden}
+.wave-context{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 14px;color:var(--mute);font-size:calc(14px*var(--fs,1))}
+.fight .f3{--wave-low:#23394a;--wave-high:#8ae2ee}
+:root[data-cvd=mono] .fight .f3{--wave-low:#333;--wave-high:#eee}
+.wave-scroll{overflow-x:auto;margin-top:10px}
+.wave-grid{width:100%;min-width:29em;table-layout:fixed;border-collapse:collapse;font-size:calc(14px*var(--fs,1));font-variant-numeric:tabular-nums;--square:2.4em;--plot-inset:12px}
+.wave-range-col{width:6em}
+.wave-square-col{width:calc(var(--square) + 4px)}
+.wave-cumulative-col{width:7em}
+.wave-grid th,.wave-grid td{padding:0;text-align:center}
+.wave-grid thead th{vertical-align:bottom;padding-bottom:5px;color:var(--mute)}
+.wave-grid tbody tr{height:calc(var(--square) + 4px);border-top:1px solid var(--edge)}
+.wave-grid tbody th{text-align:left;font-weight:400}
+.wave-king,.wave-square{display:inline-grid;place-items:center;vertical-align:middle;width:var(--square);height:var(--square)}
+.wave-king .px{width:85%;height:85%}
+.wave-square{border-radius:4px;background:color-mix(in srgb,var(--wave-high) var(--intensity),var(--wave-low));color:var(--number);font-weight:700}
+.wave-grid .wave-cumulative{text-align:right}
+.wave-pmf-heading{font-weight:700}
+.wave-axis{display:flex;justify-content:space-between;margin:0 var(--plot-inset);font-size:.86em;font-weight:400}
+.wave-plot{position:relative}
+.wave-plot>div{position:absolute;inset:0 var(--plot-inset);border-inline:1px solid var(--edge)}
+.wave-plot svg{display:block;width:100%;height:100%;overflow:visible}
+.wave-plot line{stroke:var(--cyan);stroke-width:2}
+.wave-plot circle{fill:var(--cyan);stroke:var(--panel);stroke-width:1}
+.wave-scale{display:flex;align-items:center;gap:8px;margin:10px 0;color:var(--mute);font-size:calc(13px*var(--fs,1))}
+.wave-scale i{width:5em;height:7px;border-radius:4px;background:linear-gradient(to right,var(--wave-low),var(--wave-high))}
+@media(max-width:600px){.wave-grid{--square:2em;--plot-inset:6px;min-width:25em;font-size:calc(12px*var(--fs,1))}.wave-range-col{width:4.8em}.wave-cumulative-col{width:6.1em}}
+.wave-summary{display:flex;flex-wrap:wrap;gap:10px 22px;margin:0;padding-top:12px;border-top:1px solid var(--edge);font-variant-numeric:tabular-nums}
+.wave-summary dt{font-size:calc(14px*var(--fs,1));color:var(--mute)}
+.wave-summary dd{margin:0;font-size:calc(18px*var(--fs,1));font-weight:700}
 
 /* resources held strip (like the game's top bar) */
 .held .hh,.fp .hh{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
@@ -472,8 +469,6 @@ img.px{display:block;width:100%;height:100%;object-fit:contain;image-rendering:p
 :root[data-cvd=mono][data-look=light]{--goodT:#111;--redT:#555;--goldT:#333;--blueT:#222;--cyan:#444;--green:#2b2b2b;--gold:#7a7a7a;--chLine:#111;--chGoal:#555;--chMax:#333;--treeOn:#111}
 :root[data-cvd=tritan][data-look=light]{--goodT:#00695e;--redT:#a8231b;--goldT:#a34a00;--blueT:#b0185a;--cyan:#a3237f}
 :root[data-cvd=protan][data-look=light],:root[data-cvd=deutan][data-look=light]{--goodT:#0b5e8f;--redT:#a84300;--goldT:#6e5a00;--chLine:#0b5e8f;--chNow:#a84300;--chGoal:#8f7c00}
-:root[data-cvd] .strip i.r,:root[data-cvd] .legend i.r{background-image:repeating-linear-gradient(45deg,rgba(0,0,0,.35) 0 3px,transparent 3px 7px)}
-:root[data-cvd=mono] .strip i.y,:root[data-cvd=mono] .legend i.y{background-image:repeating-linear-gradient(90deg,rgba(0,0,0,.25) 0 2px,transparent 2px 6px)}
 /* text on the recoloured fills: dark on light fills, white on dark fills */
 :root[data-cvd] .bdg.buy,:root[data-cvd] .ucard .sb,:root[data-cvd] .verdict.ok,:root[data-cvd] .btn,:root[data-cvd] .chip.g{color:#06141c}
 :root[data-cvd=tritan] .bdg.buy,:root[data-cvd=tritan] .ucard .sb,:root[data-cvd=tritan] .verdict.ok,:root[data-cvd=tritan] .btn:not(.sec2),:root[data-cvd=tritan] .chip.g{color:#fff}
@@ -564,8 +559,7 @@ img.px{display:block;width:100%;height:100%;object-fit:contain;image-rendering:p
 .form.two{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 .fcb{margin:10px 0 0;padding-left:1.2em;color:var(--mute)}
 .fcb li{margin:2px 0}
-/* Stats tab: wave reach note on the same line, extra cards below */
-.rrd{font-size:calc(13px*var(--fs,1));color:var(--mute);margin-left:auto;text-align:right}
+/* Stats tab: extra cards below wave reach */
 .fight .f4{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19em),1fr));gap:16px;align-items:start}
 @media(min-width:900px){.fight .f4{grid-column:1/-1}}
 /* Snowflakes: Auto Catch keeps its ranks through corruption */
