@@ -34,17 +34,20 @@ self.onmessage = (ev) => {
     // spread of run ends (simulation), live and offline
     self.postMessage({ type: 'phase', id, step: 2, text: 'Simulating runs' });
     const N = 1000;   // runs per mode; about 0.2 s each for a late-game save
-    const live = [], off = [], causes = {};
+    const live = [], off = [], causes = {}, liveT = [];
     let lastPost = 0;
     const tick = (o) => { const now = Date.now(); if (now - lastPost < 150) return; lastPost = now; self.postMessage(Object.assign({ type: 'phase', id }, o)); };
     for (let i = 1; i <= N; i++) {
       tick({ step: 2, text: 'Simulating runs', cur: i, of: N, unit: 'run' });
-      const a = EP.simulateRun(st, { seed: i * 977 }); live.push(a.reached); if (a.cause) causes[a.cause] = (causes[a.cause] || 0) + 1;
+      const a = EP.simulateRun(st, { seed: i * 977 }); live.push(a.reached); liveT.push(a.timeSec); if (a.cause) causes[a.cause] = (causes[a.cause] || 0) + 1;
       const b = EP.simulateRunTicks(st, { seed: i * 977 }); off.push(b.reached);
     }
     live.sort((a, b) => a - b); off.sort((a, b) => a - b);
     const spread = a => ({ p10: q(a, 0.1), p50: q(a, 0.5), p90: q(a, 0.9), min: a[0], max: a[a.length - 1], mean: a.reduce((x, y) => x + y, 0) / a.length, ends: a });
-    self.postMessage({ type: 'mc', id, live: spread(live), off: spread(off), causes, n: N });
+    // live run length in real seconds (walking + fights at event speed): matched recorded live runs within about 5% up to W405
+    liveT.sort((a, b) => a - b);
+    const liveTime = { mean: liveT.reduce((x, y) => x + y, 0) / N, p10: q(liveT, 0.1), p50: q(liveT, 0.5), p90: q(liveT, 0.9) };
+    self.postMessage({ type: 'mc', id, live: spread(live), off: spread(off), causes, n: N, liveTime });
     if (input.hold) { self.postMessage({ type: 'done', id }); return; }   // new boon picks not entered yet: no forecast until they are
     // forecast to the goal, by gem mode: none (no gem spending), min (smallest amount that makes the goal), all (max every gem upgrade)
     // progress for the banner: which forecast of how many (gem searches run several), and the day being simulated

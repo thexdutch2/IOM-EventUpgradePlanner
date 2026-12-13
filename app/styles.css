@@ -282,9 +282,6 @@ textarea{font-family:ui-monospace,monospace;font-size:calc(14px*var(--fs,1));min
 .etab td{font-variant-numeric:tabular-nums}
 .etab .deb{color:var(--redT);font-weight:700;border-right:2px solid var(--edge)}
 .rr{margin-top:12px}
-.rrh{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;align-items:baseline}
-.rrn{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:calc(15px*var(--fs,1));color:var(--mute)}
-.rrn b{color:var(--ink);font-size:calc(18px*var(--fs,1))}
 .strip{position:relative;display:flex;height:34px;margin-top:6px;border:2px solid var(--bord);border-radius:6px;overflow:hidden;background:#000}
 .strip i{flex:1 1 0;display:block}
 .g{background:var(--sg)}.y{background:var(--sy)}.r{background:var(--sr)}
@@ -304,7 +301,7 @@ em.best{background:#5fd6f0;box-shadow:0 0 0 1px #000}
 .wl b{display:block;color:var(--ink)}
 .pins{position:relative;height:56px;margin-top:2px}
 .pin{position:absolute;top:calc(var(--row) * 26px);height:24px;width:0}
-.pin::before{content:"";position:absolute;left:-1px;bottom:100%;width:3px;height:calc(var(--row) * 26px + 8px);background:currentColor}
+.pin::before{content:"";position:absolute;left:-1px;bottom:100%;width:3px;height:calc(var(--row) * 26px + 8px + var(--ax,0px));background:currentColor}
 .pin span{position:absolute;top:0;white-space:nowrap;font-size:calc(14px*var(--fs,1));font-weight:700;padding:1px 8px;border-radius:4px;color:#0e0c12;background:currentColor}
 .pin span{background:none}
 .pin.avg{color:#fff}.pin.best{color:#5fd6f0}
@@ -527,7 +524,7 @@ img.px{display:block;width:100%;height:100%;object-fit:contain;image-rendering:p
 .fp .sheet .act .btn{min-height:48px;min-width:64px;font-size:calc(17px*var(--fs,1))}
 
 /* node flyout: one row of controls that shrinks to fit (−1, +1, level, Max, Done) */
-.fp .sheet .act{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr) minmax(0,1.15fr);gap:6px;align-items:stretch;max-width:620px}
+.fp .sheet .act{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr);gap:6px;align-items:stretch;max-width:620px}
 .fp .sheet .act .btn{min-width:0;padding:6px 4px;min-height:48px;font-size:calc(17px*var(--fs,1));white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .fp .sheet .lvl{display:block;min-width:0}
 .fp .sheet .lvl input{width:100%;height:100%;min-height:48px;font-size:16px;text-align:center;background:var(--well);color:var(--ink);border:2px solid var(--inEdge);border-radius:6px;padding:0 4px}
@@ -673,9 +670,6 @@ summary:focus-visible{outline-offset:-3px;box-shadow:inset 0 0 0 6px color-mix(i
 /* Rewards tab: wave panels like the game's reward list, totals per world beside them */
 .rwp .shh{align-items:center;flex-wrap:wrap;gap:10px}
 .rwrun{margin:0;flex:0 1 280px}
-.rwcols{display:grid;gap:16px;align-items:start}
-@media(min-width:900px){.rwcols{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)}.rwtot{position:sticky;top:calc(var(--topH,160px) + 12px);max-height:calc(100vh - var(--topH,160px) - 24px);overflow-y:auto;overscroll-behavior:contain;padding-right:4px;scrollbar-width:thin}}
-@media(max-width:899px){.rwtot{order:-1}}
 .rwlist{display:grid;gap:14px}
 .rwv{border:2px solid var(--edge);border-radius:8px;background:var(--well);overflow:hidden}
 .rwv.got{border-color:var(--green)}
@@ -714,7 +708,6 @@ summary:focus-visible{outline-offset:-3px;box-shadow:inset 0 0 0 6px color-mix(i
 .rwtw .dim svg,.rwtw .dim img{display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:4px}
 .rwmore{border-style:dashed;padding-bottom:4px}
 .rwmore p{margin:8px 12px}
-.rwth2{margin-top:14px}
 .rwall{border-color:var(--gold)}
 .rwan{margin:0 0 6px}
 .rwan svg,.rwan img{display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:4px}
@@ -748,8 +741,12 @@ summary:focus-visible{outline-offset:-3px;box-shadow:inset 0 0 0 6px color-mix(i
 .linkb{background:none;border:0;padding:0;color:var(--goldT);text-decoration:underline;font:inherit;cursor:pointer}
 .goal.hold .callout{margin:6px 0 0}
 /* while a flyout is open the page behind it can't scroll (iOS scrolled the page instead of the panel) */
-html.flylock,html.flylock body{overflow:hidden}
-html.flylock body{position:fixed;left:0;right:0;width:100%}
+/* flyout scroll lock: no position:fixed (it moved the sticky header); the gutter stays so the page doesn't shift sideways,
+   and drags on the dimmed backdrop don't scroll the page behind */
+html{scrollbar-gutter:stable}
+html.flylock{overflow:hidden}   /* html only: hidden on body too makes body the sticky header's scroller, which moved the header */
+html.flylock #fly .fb{touch-action:none}
+html.flylock #fly .fp{overscroll-behavior:contain}
 /* check-in steps on small screens */
 .ckstep[hidden]{display:none}
 .cknav{display:flex;gap:8px;margin-top:12px}
@@ -758,9 +755,6 @@ html.flylock body{position:fixed;left:0;right:0;width:100%}
 .fp.kbtop{top:0;bottom:auto;max-height:52%;border-top:0;border-bottom:3px solid var(--bord);border-radius:0 0 14px 14px;padding-top:calc(10px + env(safe-area-inset-top,0px));box-shadow:0 8px 0 rgba(0,0,0,.3)}
 
 /* Stats tab: Refinery / Training / Snowflakes cards */
-.sct tr.tot td{border-top:2px solid var(--bord)}
-.sct td:first-child{white-space:nowrap}
-.sct td{padding:4px 4px}
 .sc-tr .kv,.sc-sn .kv{grid-template-columns:1fr 1fr}
 .sc-tr .kv b,.sc-sn .kv b{white-space:normal}
 .sfd{margin-top:10px}
@@ -801,7 +795,6 @@ html.flylock body{position:fixed;left:0;right:0;width:100%}
 .mini div{background:var(--panel2);border:2px solid var(--bord);border-radius:6px;padding:4px 6px;text-align:center}
 .mini b{display:block;font-size:calc(15px*var(--fs,1));white-space:nowrap}
 .mini span{display:block;color:var(--mute);font-size:calc(12px*var(--fs,1));line-height:1.15}
-.sct td:first-child{white-space:normal}
 .ucard .mxd{color:var(--goodT);font-weight:700;white-space:nowrap}
 .btn.bwait{opacity:.45;cursor:not-allowed}
 /* Settings: two even columns; on a phone one column in reading order */
@@ -831,3 +824,97 @@ html.flylock body{position:fixed;left:0;right:0;width:100%}
 .ckfly .ckintro{margin-top:0;margin-bottom:8px}
 .ckfly .ckhints{margin-top:10px;padding-left:20px;box-sizing:border-box}
 .form .dayln{margin:-6px 0 0}
+/* Stats tab Wave Reach: tail note, average run time, Stuck? check */
+.rrx{margin:8px 0 0}
+/* Stuck? card (Stats tab under Wave Reach, Plan tab under the forecast) */
+.stuck p{margin:6px 0}
+.mrf{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.mrf input{flex:1 1 12em;min-width:0}
+.mrf select{flex:0 0 auto}
+.mrb{display:flex;gap:8px;flex:1 1 100%}
+.mrb .btn{flex:0 0 auto;min-width:7em}
+@media(max-width:899px){.plan .o5{order:5}}
+.mrv{padding:8px 10px;border-radius:6px;border-left:4px solid var(--bord);background:var(--sum)}
+.mrv.ok{border-left-color:var(--sg)}.mrv.warn{border-left-color:var(--sy)}.mrv.bad{border-left-color:var(--sr)}
+/* Stats tab cards: one look for Refinery, Training, Snowflakes (headline tiles, progress tiles, table by group) */
+.kv b i,.mini b i{display:inline-block;width:18px;height:18px;margin-right:6px;vertical-align:-2px}
+.kv b i svg,.kv b i img,.mini b i svg,.mini b i img{width:18px;height:18px;display:block}
+.mini b span,.kv b span{display:inline;font-size:inherit;line-height:inherit}
+.mini b .dim,.kv b .dim{color:var(--mute)}
+/* Stats tab group sub-cards (Refinery bars, Snowflakes groups): stacked in one column */
+.sch{margin:14px 0 6px;font-size:calc(12px*var(--fs,1));font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.grps{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.grp{background:var(--panel2);border:2px solid var(--bord);border-radius:6px;padding:8px 10px}
+.grh{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.grn{display:inline-flex;align-items:center;gap:6px;font-weight:700;min-width:0}
+.grn i{width:20px;height:20px;flex:none;display:inline-block}
+.grn i svg,.grn i img{width:20px;height:20px;display:block}
+.grr{font:700 calc(18px*var(--fs,1)) var(--tf);white-space:nowrap}
+.grr small{font-family:inherit;font-size:calc(13px*var(--fs,1));font-weight:400;color:var(--mute)}
+.grb{height:5px;margin:6px 0 6px;border-radius:3px;background:var(--track);overflow:hidden}
+.grb div{height:100%;background:var(--gold)}
+.grp.done .grb div{background:var(--sg)}
+.grs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.grs b{display:block;font-size:calc(15px*var(--fs,1));white-space:nowrap;font-variant-numeric:tabular-nums}
+.grs b .dim{color:var(--mute);font-weight:400}
+.grs>div>span{display:block;font-size:calc(12px*var(--fs,1));color:var(--mute);line-height:1.15}
+.sc-ref .sch:first-of-type,.sc-sn .kv+.mini+.sch{margin-top:12px}
+/* rewards: Normal | Corrupted | Totals views; wave cards two wide on desktop, in wave order row by row */
+.rwrun{flex:0 1 380px}
+@media(min-width:900px){.rwlist{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}.rwlist .rwmore{grid-column:1/-1}}
+.rwts{margin-top:14px}
+.rwts .rwth{margin:0 0 2px}
+.rwts .rwth small{font-weight:400;font-size:calc(14px*var(--fs,1))}
+.rwts-s{margin:0 0 8px}
+.rwtg{display:grid;gap:10px;grid-template-columns:minmax(0,1fr);align-items:start}
+.rwtg .rwtw{margin:0}
+/* Totals: World 1 | World 2 over World 3 | World 4, with All worlds as the third card down the side on desktop */
+.rwtg>:nth-child(1){grid-area:w1}.rwtg>:nth-child(2){grid-area:w2}.rwtg>:nth-child(3){grid-area:w3}.rwtg>:nth-child(4){grid-area:w4}.rwtg>:nth-child(5){grid-area:al}
+.rwtg{grid-template-areas:"w1" "w2" "w3" "w4" "al"}
+@media(min-width:700px){.rwtg{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"w1 w2" "w3 w4" "al al"}}
+@media(min-width:900px){.rwtg{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-areas:"w1 w2 al" "w3 w4 al"}}
+/* desktop: All worlds takes no part in the row heights (height 0), then fills the two world rows and scrolls inside,
+   so the world cards keep their own height and the totals column is never taller than them */
+@media(min-width:900px){.rwtg.cap>.rwall{align-self:stretch;height:0;min-height:100%;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;box-sizing:border-box}
+  .rwtg.cap>.rwall h3{position:sticky;top:-8px;margin:-8px -10px 4px;padding:8px 10px 4px;background:var(--well);z-index:1}}
+.rwhide{display:flex;flex-wrap:wrap;align-items:center;gap:10px;justify-content:space-between}
+.rwhide p{margin:0;flex:1 1 16em}
+/* Stats: Gifts sits under Training on desktop; on phones it stays last */
+.fight .f4c{display:contents}
+@media(max-width:899px){.fight .f4c .sc-gf{order:1}}
+@media(min-width:900px){.fight .f4c{display:flex;flex-direction:column;gap:16px;min-width:0}}
+/* Wave Reach bar: range ends beside the bar on wide screens, under its two ends on phones; readout of the block under the pointer */
+.rr .rrd{margin:0 0 6px;text-align:left}
+.rrbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"lo s hi" ". p .";column-gap:10px;align-items:center}
+.rrbar .strip{grid-area:s;margin:0;touch-action:pan-y;cursor:crosshair}
+.rrbar .pins{grid-area:p}
+.rre{font:700 calc(15px*var(--fs,1)) var(--tf);white-space:nowrap;color:var(--ink)}
+.rre.lo{grid-area:lo;text-align:right}.rre.hi{grid-area:hi;text-align:left}
+@media(max-width:599px){.rrbar{grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-areas:"s s" "lo hi" "p p"}
+  .rre{font-size:calc(13px*var(--fs,1));line-height:18px;margin-top:3px}.rre.lo{text-align:left}.rre.hi{text-align:right}
+  .rrbar .pins{--ax:21px}}
+.strip i.sel{box-shadow:0 0 0 2px #fff,0 0 0 4px #0e0c12;position:relative;z-index:1}
+.rrtip{margin:0;min-height:1.4em;font-size:calc(14px*var(--fs,1));color:var(--mute)}
+.rrdet{grid-template-columns:repeat(3,minmax(0,1fr))}
+.rrdet b{white-space:normal}
+@media(max-width:560px){.rrdet{grid-template-columns:1fr 1fr}.rrdet div:last-child{grid-column:1/-1}}
+@media(min-width:900px){.fight .f4c .sc-gf .kv{grid-template-columns:1fr 1fr}.fight .f4c .sc-gf .kv>div:first-child{grid-column:1/-1}}
+/* Wave Reach foot: legend and note on the left, live run time sub-card at the lower right */
+.rrfoot{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px 16px;align-items:end;margin-top:4px}
+.rrl>.legend{margin-top:6px}
+.rtc{background:var(--panel2);border:2px solid var(--bord);border-radius:6px;padding:6px 12px;min-width:12em}
+.rtc .rth{margin:0 0 2px;font-size:calc(13px*var(--fs,1));color:var(--mute);font-weight:700;text-transform:uppercase;letter-spacing:.04em;display:flex;align-items:center;gap:6px}
+.rtr{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:2px 0}
+.rtr+.rtr{border-top:1px solid var(--edge)}
+.rtr span{color:var(--mute);font-size:calc(14px*var(--fs,1))}
+.rtr b{font:700 calc(18px*var(--fs,1)) var(--tf);white-space:nowrap}
+.rtc p.small{margin:2px 0 0}
+@media(max-width:599px){.rrfoot{grid-template-columns:minmax(0,1fr)}}
+/* tree node flyout: narrower, controls centred, Done set apart from Max */
+.fp.nodefly>*{max-width:560px}
+.fp.nodefly .sheet .act{grid-template-columns:minmax(0,1fr) minmax(0,1.25fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.15fr);margin-left:auto;margin-right:auto;justify-content:center}
+.fp.nodefly .sheet .act [data-act="closeNode"]{margin-left:14px}
+.grp.all .grn{white-space:nowrap}.grp.all .grr{text-align:right}
+.fp.nodefly .sheet{margin-left:auto;margin-right:auto}
+@media(min-width:640px){.fp.nodefly{max-width:600px;margin:0 auto;border-left:3px solid var(--bord);border-right:3px solid var(--bord)}}
+.strip[data-rr]:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
