@@ -105,15 +105,20 @@
   APP.store = function (S) { try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; } };
 
   // Share code: base64 of the JSON (save + wallet + settings).
+  // 'Stuck?' card runs for both codes, only while they match the current build: waves and when entered. No identifying data.
+  APP.runsForCode = function () {
+    const mr = APP.myRunsNow ? APP.myRunsNow() : null;
+    return mr ? { runs: { waves: mr.v.slice(0, 10), at: mr.at || null } } : {};
+  };
   APP.exportCode = function (S) {
-    const json = JSON.stringify({ v: 1, save: S.save, wallet: S.wallet, settings: S.settings });
+    const json = JSON.stringify(Object.assign({ v: 1, save: S.save, wallet: S.wallet, settings: S.settings }, APP.runsForCode()));
     return 'EP2:' + btoa(unescape(encodeURIComponent(json)));
   };
   // Build-only code for the Share tab: the save, resources and the planning settings. No appearance or accessibility settings.
   APP.shareCode = function (S) {
     const st = S.settings;
     const settings = { goal: st.goal, dayPreset: st.dayPreset, liveHours: st.liveHours, checkInH: st.checkInH, awayH: st.awayH, gems: st.gems, gemCustom: st.gemCustom || 0, catchByHand: st.catchByHand, tapNodes: st.tapNodes !== false, oldFight: !!st.oldFight, snowOrder: st.snowOrder || 'auto', snowV2: true, founder: !!st.founder };
-    const json = JSON.stringify({ v: 1, save: S.save, wallet: S.wallet, settings, log: APP.cleanLog(S.log) });
+    const json = JSON.stringify(Object.assign({ v: 1, save: S.save, wallet: S.wallet, settings, log: APP.cleanLog(S.log) }, APP.runsForCode()));
     return 'EP2:' + btoa(unescape(encodeURIComponent(json)));
   };
   APP.importCode = function (code) {

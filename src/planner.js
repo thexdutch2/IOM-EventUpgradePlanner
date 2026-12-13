@@ -400,10 +400,19 @@
     return { base, list: uniq, routes, lambda, byCur };
   };
 
+  // Leftovers: once nothing that adds value is left for a currency (bars, coins or snowflakes; never gem bars, since gems
+  // have other uses), its upgrades that add nothing or nearly nothing (Resource Tap Damage for Holly Bars, say) are the
+  // only use left for it, so they're bought cheapest first. Snowflakes wait while Event Upgrades are still held back.
+  EP.leftoverOk = function (state, settings, cur) {
+    if (cur === 'gemBars') return false;
+    return !(cur === 'snow' && EP.candidates(state, settings, true).some(c => c.gated && c.cur === 'snow'));
+  };
+  EP.leftovers = function (list) { return list.filter(x => x.cost > 0).sort((a, b) => a.cost - b.cost); };
   // Shopping list for one currency: buy in score order; save for a better item when it is close.
-  EP.buyPlan = function (sorted, have, incomePerH, checkInH) {
+  EP.buyPlan = function (sorted, have, incomePerH, checkInH, leftover) {
     const plan = []; let money = have; let saving = null;
-    const useful = sorted.filter(x => x.value > 1e-6);
+    let useful = sorted.filter(x => x.value > 1e-6);
+    if (!useful.length && leftover) useful = EP.leftovers(sorted);
     for (const x of useful) {
       if (saving) {   // only cheap fillers (≤10% of the target) once we are saving
         if (x.cost <= saving.cost * 0.1 && x.cost <= money - 0) { plan.push(x); money -= x.cost; }
@@ -520,7 +529,9 @@
           fresh.forEach(c => { c.value = valueOf(c); c.score = c.cost ? c.value / c.cost : 0; });
           fresh.sort((a, b) => b.score - a.score);
           const capOk = c => cur !== 'gemBars' || gemsSpent + c.cost * d.gems.gemsPerBar <= gemCap;
-          const top = fresh.find(c => c.value > 1e-6 && capOk(c)); if (!top) break;
+          let top = fresh.find(c => c.value > 1e-6 && capOk(c));
+          if (!top && !fresh.some(c => c.value > 1e-6) && EP.leftoverOk(state, settings, cur)) top = EP.leftovers(fresh)[0];
+          if (!top) break;
           if (top.cost <= have()) { if (cur === 'gemBars') gemsSpent += top.cost * d.gems.gemsPerBar; spend(top.cost); applySteps(state, top.steps); top.steps.forEach(x => rebought.add(x.id)); buys.push({ h: t, id: top.id, to: top.rank, cur, cost: top.cost, steps: top.steps.map(x => ({ id: x.id, to: x.to })) });
             if (state._newBoonPicks) { EP.assignBoonPicks(state, state._newBoonPicks, null, ctxBase.boonRanking); delete state._newBoonPicks; }
             if (EP.items[top.id].kind === 'buddy') state.buddies[top.id] = 1;

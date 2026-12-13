@@ -6,6 +6,28 @@
   const APP = g.APP = g.APP || {};
   APP.CHANGELOG = [
     {
+      version: '2.6.0',
+      date: '2026-12-13',
+      items: {
+        new: [
+          { text: 'Stuck? card on the Stats and Plan tabs: enter where your last few runs ended to see whether a bad streak is just bad luck. Your build code includes those runs.', guide: 'stuck', link: 'How the check works' },
+          'Average live run time on Min/Max Wave Reach.',
+          { text: 'Wave Reach details (Settings, Appearance): the spread of your runs and your odds of reaching the next reward.', guide: 'reachDetail', link: 'What the figures mean' }
+        ],
+        improved: [
+          'Min/Max Wave Reach shows a narrower, clearer range. Tap or slide along the bar to see how often runs end there.',
+          'Refinery, Training and Snowflakes cards on the Stats tab share one cleaner layout.',
+          'Rewards tab totals moved to their own Totals tab, laid out world by world for both runs.',
+          'Once nothing better is left to buy with a resource, Upgrade Priority recommends its remaining upgrades.',
+          'Tidier Rewards and Stats layouts on desktop, simpler training controls, and the Plan tab now says when every reward is earned.'
+        ],
+        fixed: [
+          'The page no longer jumps when you raise upgrade ranks quickly or open a pop-up.',
+          'Gifts now follow a fixed timer from the event start (every 2 hours, faster when corrupted) instead of restarting when you claim one.'
+        ]
+      }
+    },
+    {
       version: '2.5.0',
       date: '2026-12-12',
       items: {
@@ -90,7 +112,7 @@
           'The planning banner now shows how far along it is: which run, day or gem-check forecast it is on (for example "day 5 of 22").',
           'The Share tab is now Feedback: send your build along with any problems or ideas. The Guide has also been checked and updated.',
           'Direct links to the Guide, What\'s new and Feedback pages, handy for sharing.',
-          'Highest before event end: results past about Wave 650 are marked as a ballpark, since we don\'t have enough player data there yet. The planner is built to get you every reward, up to Wave 500.',
+          'Highest before event end: results past about Wave 650 are marked as a ballpark, since there isn\'t enough player data there yet. The planner is built to get you every reward, up to Wave 500.',
           'Upgrade Priority stays up to date when you change settings, update your resources or buy upgrades, without reshuffling while you\'re still buying.',
           'New Automatic snowflake plan picks the best way to spend snowflakes for your goal, always getting your rewards first.',
           'New Founder setting: forecasts now account for the 12 h offline limit (24 h for Founders).',
