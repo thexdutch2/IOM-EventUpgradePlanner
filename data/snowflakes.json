@@ -1,10 +1,10 @@
 {
- "_doc": "Interactive currency (theme name in theme.json). cost(r)=round(base*growth^(r-1)), except ranks listed in costFirst. Passive upgrades chain: each needs 1 rank of the previous. Event upgrades have no prerequisites. Planning order (player consensus): passive upgrades first; event upgrades only once every passive is maxed, after Snowball and the buddies; Blizzard and Coal Sprite wait for the corrupted run.",
+ "_doc": "Interactive currency (theme name in theme.json). cost(r)=round(base*growth^(r-1)), except ranks listed in costFirst. Passive upgrades chain: each needs 1 rank of the previous. Event upgrades have no prerequisites. Planning order (player consensus): passive upgrades first; event upgrades only once every passive is maxed, after Snowball and the buddies; Coal Sprite waits for the corrupted run; Blizzard is ranked on its own in the normal run.",
  "fall": {
   "intervalMin": 12,
   "intervalMax": 20,
-  "maxOnScreen": 10,
-  "_doc": "interval / (1 + snowfall%/100); 20 ranks reach 6-10 s"
+  "maxOnScreen": 20,
+  "_doc": "interval / (1 + snowfall%/100); 20 ranks reach 6-10 s. maxOnScreen: 20 since game version 2.2.64 (10 before; the On Screen line in game shows it); not used in any calculation."
  },
  "flake": {
   "goldMultBase": 5,
@@ -118,8 +118,9 @@
     1
    ],
    "requires": "s_snowball",
-   "_doc": "0.5% chance per catch (auto or by hand): 10 extra snowflakes fall, with normal payouts and the same catch odds; they cannot trigger another burst. Income x (1 + 0.05 x share caught).",
-   "normalRun": false
+   "_doc": "0.5% chance per catch (auto or by hand): 10 extra snowflakes fall, with normal payouts and the same catch odds; they cannot trigger another burst. Income x (1 + 0.05 x share caught). Buyable in the normal run once Snowball is owned (developer, in game, 2026-12-15). Corruption resets it, so there it is ranked on its own and never added to an event upgrade's price.",
+   "bundleNormal": false,
+   "paybackNormalH": 12
   }
  ],
  "event": [

@@ -28,12 +28,14 @@
     return { perSec: out, spawnsPerSec, minedShare, autoNodesOnField: occupied, fieldClogged: occupied > p.maxField * 0.8 };
   };
 
-  // Real seconds per bar for a tier, as the in-game craft timer shows it. The base smelt times already include the
-  // 1.3x event speed (developer, 2026-12-11: T4 44.1 s and T5 52.9 s at +240% refining = 150 / 180 base).
-  EP.smeltSeconds = function (st, tierId) {
+  // Seconds per bar as the in-game craft timer shows them at the start (developer, 2026-12-11: T4 44.1 s and T5 52.9 s at
+  // +240% refining = 150 / 180 base). The timer counts event seconds, so in corrupted it runs down 1.3x faster than a clock.
+  EP.smeltTimer = function (st, tierId) {
     const t = EP.data.refining.tiers.find(x => x.id === tierId);
     return t.smeltTime / (1 + st.player.refinePct / 100);
   };
+  // Real seconds per bar (developer's video, 2026-12-15: timer 17.6 s, finished after 13.51 s = 1.30x).
+  EP.smeltSeconds = function (st, tierId) { return EP.smeltTimer(st, tierId) / st.eventSpeed; };
 
   // Snowflake income per hour. manualShare = share of non-auto flakes the player taps.
   EP.snowIncome = function (state, st, manualShare) {

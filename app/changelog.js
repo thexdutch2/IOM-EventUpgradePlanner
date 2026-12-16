@@ -6,6 +6,36 @@
   const APP = g.APP = g.APP || {};
   APP.CHANGELOG = [
     {
+      version: '2.7.0',
+      date: '2026-12-16',
+      items: {
+        new: [
+          { text: 'Min/Max Wave Reach now shows the best wave you can expect from a full day of play. Pick 24h, 48h or 72h in Settings → Appearance.', guide: 'reach', link: 'How to read the bar' },
+          'New Best % on the Stats tab: your chance of beating your best wave in the next 12 and 24 hours of play.',
+          { text: 'Gift timer: tap "A gift just appeared" on the Gifts card (Stats tab) and the planner estimates when your next one comes.', guide: 'gifts', link: 'How the timer works' },
+          { text: 'A bar under the tabs tells you if your plan is up to date, and warns you once it\'s 15 hours old.', guide: 'priority', link: 'When plans update' },
+          'If Wave 100 or 500 looks out of reach before the event ends, the planner asks if you want to go for your highest wave instead.',
+          'Rewards, Settings, Feedback and Help are open before you set up your build, and you can send feedback without one.'
+        ],
+        improved: [
+          { text: 'Fights are refined further with more builds and player data sent to the developer. Your waves, forecast and upgrade order can change. To compare, you can switch back to the old fights in Settings → Playstyle → Planning.', guide: 'fightRules', link: 'About the setting' },
+          'Forecasts no longer expect you to be offered the best boon every time, so dates are more realistic.',
+          'Less waiting: your plan is only worked out again when something changed, and your lists stay on screen meanwhile.',
+          'Upgrade Priority shows what each later level gives, and income upgrades that can\'t pay off before your goal no longer come first.'
+        ],
+        fixed: [
+          'Gifts come every 2 hours in corrupted runs too, as in game version 2.2.64.',
+          'Unlock a Boon now has the right price in corrupted runs, where ranks 1 to 5 cost more.',
+          'Coin, ore and bar income estimates are more accurate.',
+          'Gems set to Minimum for goal now also counts the gem upgrades that open after you corrupt.',
+          'Goals only a few hours away no longer show as about 13 hours.',
+          'Blizzard can now be added in normal runs.',
+          'Undo after loading a planner code or corrupting also brings back your settings and goal.',
+          'The Stuck? box takes commas on iPhone.'
+        ]
+      }
+    },
+    {
       version: '2.6.0',
       date: '2026-12-13',
       items: {

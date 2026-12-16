@@ -3,8 +3,8 @@
   "gemsPerBar": 15,
   "growth": 1.4,
   "upgrades": [
-    { "id": "g_boon",  "name": "Unlock a Boon", "cost": [10, 15, 20, 25, 30, 50, 55, 60, 65, 70], "max": [5, 10], "effects": {}, "boonPicks": 1,
-      "_note": "Confirmed in game (2026-12-10): ranks 1-5 cost 10/15/20/25/30 gem bars; the corrupted ranks 6-10 cost 50/55/60/65/70." },
+    { "id": "g_boon",  "name": "Unlock a Boon", "cost": [10, 15, 20, 25, 30], "costCorrupt": [25, 30, 35, 40, 45, 50, 55, 60, 65, 70], "max": [5, 10], "effects": {}, "boonPicks": 1,
+      "_note": "Gem bars. cost: normal run; costCorrupt: every rank bought in the corrupted run, where the price starts at 25 instead of 10 (developer saw 30 for rank 2 in game, 2026-12-16; ranks 1-5 normal and 6-10 corrupted seen in game 2026-12-10)." },
     { "id": "g_atk",   "name": "Attack Damage +5", "base": 2, "max": [10, 15], "effects": { "atk": 5 } },
     { "id": "g_hp",    "name": "Max Health +15", "base": 3, "max": [10, 15], "effects": { "maxHp": 15 } },
     { "id": "g_coin",  "name": "Coin Income +20%", "base": 3, "max": [5, 10], "effects": { "coinPct": 20 } },
