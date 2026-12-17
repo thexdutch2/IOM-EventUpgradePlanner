@@ -7,6 +7,11 @@
 
   const TABS = [['plan', 'Plan', 'planClock'], ['fight', 'Stats', 'swordUp'], ['refinery', 'Refinery', 'ingot'], ['training', 'Training', 'training'], ['snow', 'Snowflakes', 'snow'],
     ['boons', 'Boons', 'boonChest'], ['rewards', 'Rewards', 'rewardGift'], ['settings', 'Settings', 'anvil'], ['share', 'Feedback', 'frog'], ['help', 'Help', 'quill']];
+  // Until setup has been done once there's no build to show: one Setup tab stands in for the tabs that need one, and the rest
+  // are open. Afterwards Setup is gone from the tabs; Settings → Open setup still opens the page.
+  const BUILD_TABS = ['plan', 'fight', 'refinery', 'training', 'snow', 'boons'], SETUP_TAB = ['setup', 'Setup', 'planClock'];
+  const tabsNow = () => S.setupDone ? TABS : [SETUP_TAB].concat(TABS.filter(t => !BUILD_TABS.includes(t[0])));
+  const tabInfo = id => id === 'setup' ? SETUP_TAB : TABS.find(t => t[0] === id);
   // Help holds three pages, picked with the buttons at its top. Old saves that were on one of them land on it.
   const HELP_VIEWS = [['guide', 'Guide'], ['changes', 'What\'s new'], ['credits', 'Credits']];
 
@@ -42,8 +47,8 @@
   const inMode = () => numFmt() === 'standard' ? 'numeric' : 'text';   // Scientific and Engineering need the "e" key
   function fmtH(h) {
     if (h == null || !isFinite(h)) return '—';
-    if (h < 1) return Math.max(1, Math.round(h * 60)) + 'm';
-    const d = Math.floor(h / 24), hh = Math.floor(h % 24), m = Math.round((h - Math.floor(h)) * 60);
+    const all = Math.max(1, Math.round(h * 60)); if (all < 60) return all + 'm';   // whole minutes first, so 59.7 minutes carries into the hour
+    const d = Math.floor(all / 1440), hh = Math.floor(all / 60) % 24, m = all % 60;
     return d ? d + 'd ' + hh + 'h' : hh + 'h' + (m ? ' ' + m + 'm' : '');
   }
   const fmtDate = t => new Date(t).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -85,15 +90,20 @@
     APP.store(S); if (!(opts && opts.noPlan)) schedule(opts && opts.planDelay);
     if (!(opts && opts.noRender)) render();
   }
-  function snapshot() { undoSnap = JSON.stringify({ save: S.save, wallet: S.wallet }); }
+  // whole: the change also replaces the settings (import, corrupting, starting over), so Undo brings those back too
+  // buy: one purchase from a list. Undoing it goes back to waiting, like buying does, unless that build's plan is still kept
+  function snapshot(whole, buy) { undoSnap = JSON.stringify({ buy, save: S.save, wallet: S.wallet, prio: S.ui.prio, prioFor: S.ui.prioFor, settings: whole ? S.settings : undefined, gifts: whole ? S.ui.gifts : undefined, setupDone: whole ? S.setupDone : undefined }); }
   // Upgrade Priority lists stay put while you buy down a list. They are rebuilt on every tab from a fresh plan when
   // a setting, the goal or your progress changes, when the resource flyout closes after you changed an amount, and
-  // when you move to another tab with upgrades after buying or changing ranks (S.ui.prioDirty).
+  // when you move to another tab with upgrades after buying or changing ranks. S.ui.prioFor is the build they were made
+  // for, so a change that was undone (or never was one, like + on a maxed upgrade) doesn't count. Until the new list is
+  // in, the old one stays in view, marked as updating and without Buy buttons.
   const UPGRADE_TABS = ['plan', 'refinery', 'training', 'snow'];
-  function refreshPriorities() { S.ui.prio = {}; S.ui.prioSyncAfter = Date.now(); S.ui.prioDirty = false; }
+  const buildId = () => APP.hash(APP.buildText(S.save));
+  function refreshPriorities() { const p = S.ui.prio || {}; for (const k in p) p[k].redo = true; S.ui.prio = p; S.ui.prioFor = buildId(); }
+  function newBuild() { S.ui.prio = {}; delete S.ui.goalKept; S.ui.prioFor = buildId(); R = {}; }   // a different save: nothing of the old one stays in view
   function setRank(id, r) {
     const it = EP.items[id]; if (!it) return;
-    if (S.setupDone) S.ui.prioDirty = true;
     const max = it.kind === 'buddy' ? it.def.max : it.kind === 'boon' ? it.def.max : EP.maxRank(it.def, S.save.run);
     r = Math.max(0, Math.min(max, Math.round(+r || 0)));
     if (it.kind === 'tree' && r > EP.rankOf(S.save, id)) {
@@ -196,40 +206,143 @@
   function startWorker() {
     worker = new Worker('app/worker.js');
     worker.onmessage = onMsg;
-    worker.onerror = e => { R.error = 'Planner error: ' + (e.message || 'worker failed'); busy = false; render(); };
+    worker.onerror = e => { R.error = 'Planner error: ' + (e.message || 'worker failed'); busy = false; running = null; render(); };
     worker.postMessage({ type: 'init', data: EP.data });
+  }
+  // Finished parts are kept (the last few builds), each under what it was made from (APP.planKeys): going back to one, or a
+  // change that changes nothing, needs no new run, and a change to what you hold redoes only the forecast and gem search.
+  // The last finished plan also survives a reload of this browser tab.
+  let running = null, settling = false;
+  const memo = { rank: [], mc: [], fc: [] }, MEMO_N = 6, KEEP = 'eventPlanner2.plan';
+  const memoGet = (part, key, hours) => memo[part].find(e => e.key === key && (part === 'mc' || Math.abs(e.hours - hours) <= APP.planTol(hours))) || null;
+  const memoPut = (part, e) => { memo[part] = [e].concat(memo[part].filter(x => x.key !== e.key)).slice(0, MEMO_N); };
+  const planNow = () => { const input = APP.plannerInput(S, Date.now()); return { input, hours: input.hoursLeft, keys: APP.planKeys(input) }; };
+  const sameAll = (a, b) => !!a && a.mc === b.mc && a.rank === b.rank && a.fc === b.fc;
+  const planReady = () => !!(R.forecast && R.keys && sameAll(R.keys, planNow().keys));   // the plan in view was made from exactly what's entered now
+  const planComing = () => busy || debounceT != null;
+  const planKept = () => { const p = planNow(); return ['rank', 'mc', 'fc'].every(k => memoGet(k, p.keys[k], p.hours)); };
+  // Levels bought since a list or a plan was made, by tab. made: the ranks it was made from (ranksNow).
+  const ranksNow = () => { const r = {}; for (const id in EP.items) { const n = EP.items[id].kind === 'boon' ? 0 : EP.rankOf(S.save, id); if (n) r[id] = n; } return r; };
+  function boughtSince(made) {
+    const out = { refinery: 0, training: 0, snow: 0, all: 0, down: false }, now = ranksNow();
+    if (made) for (const id of new Set(Object.keys(made).concat(Object.keys(now)))) {
+      const d = (now[id] || 0) - (made[id] || 0), n = Math.abs(d); if (!n) continue; if (d < 0) out.down = true;
+      const k = EP.items[id] ? (EP.items[id].kind === 'buddy' ? 1 : n) : 0; if (k) { out[prioTab([EP.currencyOf(id)])] += k; out.all += k; }
+    }
+    return out;
+  }
+  // The plan bar: one line under the tabs on Plan, Refinery, Training and Snowflakes. Says whether the plan still matches
+  // what's entered, with a button when a new one would differ. Always the same height, and redrawn on its own, so the page
+  // under it stays put.
+  // A plan this old (the page was left open) gets a warning: forecasts run ahead of real players after that long
+  // (test/backtest.js: about 3% at 16 h and more). Counted on the clock, also with upgrades bought since.
+  const PLAN_OLD_H = 15, planAge = () => { const m = R.forecast || R.rank; return m && m.at ? (Date.now() - m.at) / 3600e3 : 0; };
+  function drawBar() {
+    let el = document.getElementById('pbar');
+    if (!el) { el = document.createElement('div'); el.id = 'pbar'; main.before(el); }
+    const on = S && S.setupDone && UPGRADE_TABS.includes(S.ui.tab); el.hidden = !on; if (!on) return;
+    const btn = t => '<button class="btn" data-act="planNow">' + t + '</button>', now = planNow();
+    let h;
+    if (planComing()) h = '<span><span class="busy"></span>Updating your plan…</span>';
+    else if (R.error) h = '<span>The plan stopped with an error.</span>' + btn('Try again');
+    else if (now.input.hold) h = '<span>Waiting for your new boon picks.</span><button class="btn sec2" data-act="goBoons">Go to Boons</button>';
+    else if (planAge() >= PLAN_OLD_H) h = '<span><b>⚠ Your plan is ' + Math.floor(planAge()) + ' hours old.</b> Re-run it before you buy more.</span>' + btn('Re-run plan');
+    else if (R.keys && sameAll(R.keys, now.keys)) {
+      const age = R.fc ? R.fc.hours - now.hours : 0;
+      h = age > APP.planTol(now.hours) ? '<span>Your plan is ' + fmtH(age) + ' old.</span>' + btn('Update plan') : goalAsk() ? '<span>' + goalWave() + ' is probably out of reach in time.</span><button class="btn" data-act="goalSee">See options</button>' : '<span class="ok">✓ Your plan is up to date.</span>';
+    } else { const b = boughtSince(R.made), n = b.all; h = '<span>' + (n ? n + ' upgrade' + (n > 1 ? 's' : '') + (b.down ? ' changed' : ' bought') + ' since your last plan.' : 'Something changed since your last plan.') + '</span>' + btn('Update plan'); }
+    if (el.dataset.h !== h) { el.innerHTML = '<div' + (h.includes('⚠') ? ' class="old" role="alert"' : '') + '>' + h + '</div>'; el.dataset.h = h; }
+  }
+  // the page's version, data and engine: a kept plan never outlives an update
+  const planVer = () => planVer.v || (planVer.v = APP.hash([APP.VERSION, JSON.stringify(EP.data)].concat(Object.keys(EP).filter(k => typeof EP[k] === 'function').map(k => EP[k].toString())).join('\n')));
+  function keepPlan(parts) {
+    try {
+      let ok = !(parts.fc.forecast && parts.fc.forecast.result.truncated) && !(parts.fc.gems && parts.fc.gems.result.truncated);
+      const t = JSON.stringify({ ver: planVer(), parts }, (k, v) => { if (typeof v === 'number' && !isFinite(v)) ok = false; return v; });
+      if (ok) sessionStorage.setItem(KEEP, t); else sessionStorage.removeItem(KEEP);
+    } catch (e) { /* private mode or full: plans simply aren't kept */ }
+  }
+  function loadPlan() {
+    try { const o = JSON.parse(sessionStorage.getItem(KEEP) || 'null'); if (o && o.ver === planVer()) for (const k in memo) if (o.parts[k]) memoPut(k, o.parts[k]); } catch (e) { }
+  }
+  // Wave Reach: a second worker plays many more runs of the build in view while the Stats tab is open. The card shows the
+  // plan's own runs until they're in. The last few builds are kept, the newest through a reload of this tab.
+  const deep = [], DEEP = 'eventPlanner2.reach'; const DEEP_N = 15000; let deepW = null, deepKey = '', deepBad = '', deepPct = 0, deepN = DEEP_N;   // deepN: runs per mode (live, offline); the worker says if it does more
+  const deepOf = key => deep.find(e => e.key === key) || null;
+  function loadDeep() { try { const o = JSON.parse(sessionStorage.getItem(DEEP) || 'null'); if (o && o.ver === planVer()) deep.push(o.m); } catch (e) { } }
+  function deepStop() { if (deepW) deepW.terminate(); deepW = null; deepKey = ''; }
+  function askDeep(mc) {
+    if (!mc || !mc.key || S.ui.tab !== 'fight' || deepOf(mc.key) || deepKey === mc.key || deepBad === mc.key) return;
+    const p = planNow(); if (p.keys.mc !== mc.key) return;   // an older build's numbers are still in view: wait for the new ones
+    deepStop(); deepKey = mc.key; deepPct = 0; deepN = DEEP_N; const w = deepW = new Worker('app/worker.js');
+    const fail = () => { deepBad = mc.key; deepStop(); if (S.ui.tab === 'fight') softRender(); };
+    w.onerror = fail;
+    w.onmessage = ev => {
+      const m = ev.data; if (w !== deepW) return;
+      if (m.type === 'reachAt') {
+        deepPct = m.pct; deepN = m.n; const e = main.querySelector('.estp [data-modes]'), b = main.querySelector('.estb');
+        if (e && b) { e.innerHTML = deepSay(+e.dataset.modes); b.setAttribute('aria-valuenow', deepPct); b.firstChild.style.width = deepPct + '%'; }
+        return;
+      }
+      if (m.type !== 'reach') return;
+      deep.unshift(m); deep.length = Math.min(deep.length, MEMO_N); deepStop();
+      try { sessionStorage.setItem(DEEP, JSON.stringify({ ver: planVer(), m })); } catch (e) { }
+      if (S.ui.tab === 'fight' && !settling) softRender();
+    };
+    w.postMessage({ type: 'init', data: EP.data }); w.postMessage({ type: 'reach', key: mc.key, state: p.input.state, oldFight: !!S.settings.oldFight });
   }
   // Re-plan after a change settles. Rank taps (+, -, Max) wait longer, so a row of taps re-plans once: on phones each
   // re-plan redraws the tab when its results land, which made the page jump on every tap.
   const RANK_TAP_DELAY = 1500;
   function schedule(ms) {
-    clearTimeout(debounceT);
-    if (ms && busy) { worker.terminate(); startWorker(); runId++; busy = false; renderStatus(); }   // a plan from an earlier tap would redraw mid-taps: drop it, results so far stay shown
+    clearTimeout(debounceT); settling = !!ms;   // while tapping, a running plan goes on but doesn't redraw the page: the taps may cancel out
     debounceT = setTimeout(runPlan, ms || 400);
   }
+  const planKey = () => S.save.run + '|' + S.settings.goal + '|' + S.settings.gems + (S.settings.gems === 'custom' ? ':' + (+S.settings.gemCustom || 0) : '');
   function runPlan() {
-    if (busy) { worker.terminate(); startWorker(); }
-    runId++; busy = true;
-    const key = S.save.run + '|' + S.settings.goal + '|' + S.settings.gems + (S.settings.gems === 'custom' ? ':' + (+S.settings.gemCustom || 0) : '');
-    const prev = R.rank ? R : (R.prev || null);
-    R = { key, t0: Date.now(), prev: prev && prev.key === key ? prev : null, phase: { step: 0, text: 'Starting' } };   // old results only stand in for the same run, goal and gem setting
-    const input = APP.plannerInput(S, Date.now());
+    const held = settling; clearTimeout(debounceT); debounceT = null; settling = false;
+    const { input, hours, keys } = planNow();
+    if (busy && running && sameAll(running.keys, keys)) { R = running.R; renderStatus(); if (held) softRender(); return; }   // already planning exactly this
+    const rank = memoGet('rank', keys.rank, hours), mc = memoGet('mc', keys.mc, hours), fc = memoGet('fc', keys.fc, hours), all = rank && mc && fc;
+    if (busy) { worker.terminate(); startWorker(); busy = false; }
+    running = null; gainAsked = '';
+    if (all && R.fc === fc && sameAll(R.keys, keys)) { renderStatus(); if (held) softRender(); return; }   // nothing changed since this plan finished
+    const key = planKey(), old = {};
+    if (R.key === key) ['rank', 'mc', 'forecast', 'gems'].forEach(k => { old[k] = res(k); });
+    R = { key, keys, made: ranksNow(), prev: R.key === key ? old : null, phase: { step: 0, text: 'Starting' } };   // old results only stand in for the same run, goal and gem setting
     if (input.hold) { R.hold = EP.unplacedBoonPicks(S.save); R.prev = null; }   // new boon picks to enter first: rank and simulate, but no forecast
-    worker.postMessage({ type: 'run', id: runId, input });
+    if (rank) R.rank = rank.m; if (mc) R.mc = mc.m;
+    if (all) { R.fc = fc; R.prev = null; if (fc.forecast) R.forecast = fc.forecast; if (fc.gems) R.gems = fc.gems; keepPlan({ rank, mc, fc }); renderChips(); softRender(); return; }
+    runId++; busy = true; running = { R, keys, hours, at: Date.now(), rank, mc, src: JSON.stringify({ state: input.state, settings: input.settings, goal: input.goal, hoursLeft: hours }) };
+    worker.postMessage({ type: 'run', id: runId, input, skip: { rank: !!rank, mc: !!mc } });
     renderChips(); if (['plan', 'fight', 'boons'].includes(S.ui.tab)) softRender();
   }
   function onMsg(ev) {
     const m = ev.data; if (m.type === 'ready') return;
-    if (m.id !== runId) return;
-    if (m.type === 'error') { R.error = m.message; busy = false; }
-    else if (m.type === 'done') { busy = false; R.prev = null; }
-    else if (m.type === 'phase') { R.phase = m; renderStatus(); return; }
-    else R[m.type] = m;
-    renderChips();
-    if (m.type === 'forecast' || m.type === 'gems') { const before = S.settings.goal; autoSwitch(); if (S.settings.goal !== before) return; }
+    if (m.type === 'gains') {
+      gainAsked = ''; const r = [R.rank, R.prev && R.prev.rank].concat(memo.rank.map(e => e.m)).find(x => x && x.key === m.key); if (!r) return;
+      r.gains = Object.assign(r.gains || {}, m.gains);
+      if (r === res('rank') && UPGRADE_TABS.includes(S.ui.tab) && !settling && document.getElementById('fly').hidden) softRender();
+      return;
+    }
+    if (m.id !== runId || !running) return;
+    const P = running, X = P.R;   // the plan this message belongs to
+    if (m.type === 'error') { X.error = m.message; busy = false; running = null; }
+    else if (m.type === 'done') {
+      busy = false; running = null; X.prev = null; X.fc = { key: P.keys.fc, hours: P.hours, forecast: X.forecast, gems: X.gems }; memoPut('fc', X.fc);
+      keepPlan({ rank: P.rank, mc: P.mc, fc: X.fc }); askGains();
+    }
+    else if (m.type === 'phase') { X.phase = m; if (X === R) renderStatus(); return; }
+    else {
+      X[m.type] = m; m.at = P.at; if (m.type === 'mc') m.key = P.keys.mc; if (m.type === 'rank') { m.key = P.keys.rank; m.src = P.src; }
+      if (m.type === 'rank' || m.type === 'mc') memoPut(m.type, P[m.type] = { key: P.keys[m.type], hours: P.hours, m });
+    }
+    if (X !== R) return;
+    renderChips(); if (settling) return;   // mid-taps: drawn once they stop
     if (['plan', 'fight', 'boons'].includes(S.ui.tab) || m.type === 'rank' || (m.type === 'forecast' && ['refinery', 'training', 'snow'].includes(S.ui.tab) && document.getElementById('fly').hidden)) softRender();
   }
-  const res = k => R[k] || (R.prev && R.prev[k]) || null;
+  // Gem results only count for the run, goal and gem setting they were made for: a change redraws before the new plan starts.
+  const res = k => (k === 'gems' && R.key !== planKey() ? null : R[k] || (R.prev && R.prev[k]) || null);
 
   // ---------- header
   function renderChips() {
@@ -241,9 +354,10 @@
     renderStatus();
   }
   function renderStatus() {
+    drawBar();
     const el = document.getElementById('status');
     if (!busy) { el.hidden = true; el.innerHTML = ''; return; }
-    const ph = R.phase || { step: 0, text: 'Starting' }, total = 4;
+    const ph = (running && running.R.phase) || R.phase || { step: 0, text: 'Starting' }, total = 4;
     // bar: finished steps plus how far the current one is (runs or days simulated)
     const frac = ph.frac != null ? ph.frac : ph.of ? Math.min(1, ph.cur / ph.of) : 0;
     const pct = Math.max(6, Math.min(100, (Math.max(1, ph.step) - 1 + frac) / total * 100));
@@ -253,11 +367,11 @@
       '<div class="pb"><div style="width:' + pct + '%"></div></div></div>';
   }
   function renderTabs() {
-    document.getElementById('menu').innerHTML = TABS.map(([id, label, ic]) =>
+    document.getElementById('menu').innerHTML = tabsNow().map(([id, label, ic]) =>
       '<button data-act="tab" data-v="' + id + '"' + (S.ui.tab === id ? ' aria-current="true"' : '') + '>' + ico(ic, ic === 'ingot' ? { tint: 't1' } : null) + label + '</button>').join('');
-    const cur = TABS.find(t => t[0] === S.ui.tab);
+    const cur = tabInfo(S.ui.tab);
     document.getElementById('burger').setAttribute('aria-label', 'Sections menu, now on ' + (cur ? cur[1] : 'Plan'));
-    document.getElementById('tabs').innerHTML = TABS.map(([id, label, ic]) =>
+    document.getElementById('tabs').innerHTML = tabsNow().map(([id, label, ic]) =>
       '<button class="tab" role="tab" data-act="tab" data-v="' + id + '" aria-selected="' + (S.ui.tab === id) + '">' + ico(ic, ic === 'ingot' ? { tint: 't1' } : null) + (label === 'Snowflakes' ? '<span class="lf">Snowflakes</span><span class="ls">Snow</span>' : label) + '</button>').join('');
   }
 
@@ -280,13 +394,13 @@
   function plan(c) { const r = res('rank'); return EP.buyPlan(c === 'gemBars' ? gemList() : (r.byCur[c] || []), walletGet(c) || 0, incomeOf(c), S.settings.checkInH, EP.leftoverOk(S.save, S.settings, c)); }
   // An upgrade's detail line at a glance: what it costs (currency icon and amount), then what it gives, in green
   // (+waves to a typical run, +income per hour with that currency's icon). The full wording is in each tooltip.
-  function gainLine(x, c) {
+  function gainLine(x, c) {   // x.wait: a later level whose gain is still being worked out
     const nm = { coins: 'coins', snow: 'snowflakes' }, unit = k => nm[k] || (theme().bars[k] || k).toLowerCase() + ' bars';
     const g = [];
     if (x.dFront > 0.005) g.push('<span class="gg" title="About ' + fmt(x.dFront) + ' more waves in a typical run">+' + fmt(x.dFront) + ' waves</span>');
     const inc = x.dIncome || {}; for (const k in inc) if (inc[k] > 0) g.push('<span class="gg" title="+' + fmt(inc[k]) + ' ' + esc(unit(k)) + ' per hour"><i>' + APP.curIcon(k) + '</i>+' + fmt(inc[k]) + '/h</span>');
     return '<div class="gl"><span class="gc" title="Costs ' + int(x.cost) + ' ' + esc(unit(c === 'gemBars' ? 'gem' : c)) + '"><i>' + APP.curIcon(c) + '</i>' + fmt(x.cost) + '</span>' +
-      (g.length ? g.join('') : '<span class="gs">small gain</span>') + '</div>';
+      (g.length ? g.join('') : '<span class="gs">' + (x.wait ? '…' : 'small gain') + '</span>') + '</div>';
   }
   function stepsNote(x) {
     if (!x.bundle) return '';
@@ -305,7 +419,7 @@
   // Check-in card: what you hold (like the game's top bar), when you last checked in, and one Check in button that
   // updates best wave and every currency in one place. It turns gold once your check-in interval (Settings) has passed,
   // and red once you've been away longer than the offline limit (12 h, or 24 h for Founders), when offline progress stops.
-  function sinceTxt(t) { if (!t) return 'Not yet'; const h = (Date.now() - t) / 3600e3; return h < 1 / 60 ? 'just now' : h < 1 ? Math.round(h * 60) + ' min ago' : h < 48 ? Math.round(h) + ' h ago' : Math.round(h / 24) + ' days ago'; }
+  function sinceTxt(t) { if (!t) return 'Not yet'; const h = (Date.now() - t) / 3600e3; return h < 1 / 60 ? 'just now' : h < 59.5 / 60 ? Math.round(h * 60) + ' min ago' : h < 48 ? Math.round(h) + ' h ago' : Math.round(h / 24) + ' days ago'; }
   function heldStrip(keys, title) {
     const last = S.ui.lastCheckIn, cap = S.settings.founder ? 24 : 12, h = last ? (Date.now() - last) / 3600e3 : null;
     const late = h != null && h >= cap, due = !late && (h == null || h >= Math.max(0.5, +S.settings.checkInH || 6));
@@ -321,18 +435,19 @@
   // Check in: best wave and everything you hold, in one place. On a phone it's three short steps (best wave, coins and
   // snowflakes; then ores; then bars); on a wider screen one page, opened at the tab's own currency.
   // Gems are left out once every gem upgrade is maxed or when the plan isn't spending gems; gem bars once maxed.
-  function gemsMaxed() { return EP.gemsToMaxAll(S.save).gems <= 0; }
+  function gemsMaxed() { return EP.gemsToMaxAll(S.save, APP.goalSpec(S).run).gems <= 0; }   // a corrupted goal still needs gems once the normal run's ranks are maxed
   function checkinKeys() {
     const gm = gemsMaxed(), noGems = gm || S.settings.gems === 'none';
     return { first: ['coins', 'snow'].concat(noGems ? [] : ['gems']), ores: ORE_KEYS().map(k => 'ore_' + k), bars: ORE_KEYS().concat(gm ? [] : ['gemBars']) };
   }
-  // Gifts: in place of an event ore, tapped by hand. Spawns follow a fixed clock from the event start, not the last claim
-  // (developer, 2026-12-12: a gift claimed at some time was followed by the next much sooner than 2 h): the first 2 h after
-  // the start, then every 2 h; time after corrupting counts at event speed (1.3x). Gifts logged in Check in are only counted.
-  const GIFT_H = 2;
+  // Gifts: in place of an event ore, tapped by hand. One comes every 2 real hours on a timer
+  // in each player's save, running offline too and while a gift waits. Only one can wait; any due meanwhile are lost. The
+  // planner can't see that timer, so the player taps a button when a gift appears and the next ones are counted from there.
+  const GIFT_H = 2;   // the same in both runs since game version 2.2.64 (1.3x faster in corrupted before)
   function gifts() {
     const w = EP.eventWindow(Date.now()), ev = w ? w.end : 0;
-    let g = S.ui.gifts; if (!g || g.ev !== ev) g = S.ui.gifts = { ev, n: 0, first: null, last: null };   // a new event starts the count again
+    let g = S.ui.gifts; if (!g || g.ev !== ev) g = S.ui.gifts = { ev, n: 0, first: null, last: null };   // a new event starts again. Also log: the last gifts seen to appear (giftTime)
+    if (g.seen) { g.log = [[g.seen, g.run === 'corrupted' ? 'c' : 'n']]; delete g.seen; delete g.run; }   // from the first version of the button
     return g;
   }
   function giftInput() {
@@ -413,7 +528,7 @@
       const bi = f.querySelector('#ci-best'), bw = bi ? Math.max(1, Math.floor(+String(bi.value).replace(/[^\d]/g, '') || 1)) : null;
       if (bw && bw !== (S.save.bestWave || 1)) { const before = EP.unplacedBoonPicks(S.save); S.save.bestWave = bw; S.example = false; APP.fixGoal(S); newPicks = EP.unplacedBoonPicks(S.save) - before; resChanged = true; }
       const gi = f.querySelector('#ci-gift'), gn = gi ? Math.min(99, Math.floor(numVal(gi.value) || 0)) : 0;
-      if (gn > 0) { const g = gifts(), now = Date.now(); g.n += gn; g.last = now; g.first = g.first || now; }   // counted only: spawns follow the event clock
+      if (gn > 0) { const g = gifts(), now = Date.now(); g.n += gn; g.last = now; g.first = g.first || now; }   // counted only: when one was claimed says nothing about the next
       S.ui.lastCheckIn = Date.now(); S.ui.ckSpent = {}; if (!resChanged) APP.store(S);
     }
     delete f.dataset.kind; delete f.dataset.changed;
@@ -440,7 +555,7 @@
     fp.innerHTML = treeSheet(flyNode);
     const el = fid ? document.getElementById(fid) : act ? fp.querySelector('[data-act="' + act + '"]') : null; if (el) el.focus({ preventScroll: true });
   }
-  // Goal card: the goal picker, the corrupt action at W100, and why the goal changed if it did.
+  // Goal card: the goal picker, and the corrupt action at W100.
   function goalPicker() {
     const st = S.settings, d = EP.data, canCorrupt = S.save.run === 'normal' && (S.save.bestWave || 1) >= d.core.corruptionUnlockWave;
     const keys = (S.save.run === 'normal' ? ['normal100'] : []).concat(['corrupt500', 'highest']);
@@ -448,13 +563,9 @@
     let h = '<div class="panel"><div class="shh gsh"><h2>Event Goal' + hlp('goal') + '</h2><button class="linkb small" data-act="goPlaystyle">Change Playstyle</button></div>' +
       '<p class="small dim" style="margin:-4px 0 8px" id="g-goal-l">What are you aiming for?</p><div class="form"><label for="g-goal"><span class="sr">Event goal</span>' +
       '<select id="g-goal" data-goal="1" aria-describedby="g-goal-l">' + keys.map(k => '<option value="' + k + '"' + (st.goal === k ? ' selected' : '') + '>' + esc(APP.GOALS[k].label) + (k === 'normal100' ? ' (default)' : '') + '</option>').join('') + '</select></label></div>';
-    if (S.ui.autoNote) h += '<p class="note goldt">' + esc(S.ui.autoNote) + '</p>';
     if (canCorrupt) h += '<div class="cta"><p class="small" style="margin:0 0 8px">You reached W100: corruption is unlocked. The normal run has no rewards past W100.' + hlp('corrupt') + '</p><button class="btn" data-act="corruptFly">Corrupt my run</button><p class="note">Resets refinery, tree, boons, snowflake upgrades (except Auto Catch), buddies, coins, snowflakes and bars. Keeps gems, gem bars and gem upgrades. Goal becomes Corrupted (Wave 500).</p></div>';
     return h + '</div>';
   }
-  // Checked against players up to about W650 (enemy HP and a confirmed W553 build); past that it's a ballpark.
-  const ROUGH_FROM = 650;
-  const past500Note = '<div class="callout p500"><b>Past Wave 650 this is a rough estimate</b><p>The planner is built to get you every reward, up to W500, and checked against players a little beyond. Past about W650 the developer doesn\'t have enough player data yet, so treat this number as a ballpark.</p></div>';
   // Shown on the forecast and Wave Reach while the old fight rules are chosen (Settings > Planning > Fight rules).
   const expNote = () => S.settings.oldFight ? '<p class="note expn">Old fight rules on' + hlp('fightRules') + '</p>' : '';
   function forecastCard() {
@@ -463,7 +574,8 @@
       if (n) return '<div class="panel goal hold"><h2>Forecast' + hlp('forecast') + '</h2><div class="callout"><b>Add your ' + n + ' new boon pick' + (n > 1 ? 's' : '') + ' first</b><p>Your best wave (W' + (S.save.bestWave || 1) + ') has earned ' + n + ' boon pick' + (n > 1 ? 's' : '') + ' that aren\'t on the Boons tab yet. The forecast and Upgrade Priority wait until they are, so they match your build.</p>' +
         '<div class="cfb"><button class="btn" data-act="goBoons">Go to Boons</button><button class="btn sec2" data-act="boonAuto">Place them for me</button><button class="btn sec2" data-act="boonMatch">My boons already match the game</button></div></div></div>';
     }
-    const st = S.settings, gs = APP.goalSpec(S), f = res('forecast'), left = APP.hoursLeft(S, Date.now()), now = Date.now(), fr = f && f.result;
+    const st = S.settings, gs = APP.goalSpec(S), f = res('forecast'), left = APP.hoursLeft(S, Date.now()), now = (f && f.at) || Date.now(), fr = f && f.result;   // now: when the forecast was made, its hours count from there
+    const ago = (Date.now() - now) / 3600e3;
     const highest = !!gs.highest;
     const done = !highest && S.save.run === gs.run && S.save.bestWave >= gs.wave;
     const goalTxt = 'W' + gs.wave + (gs.run === 'corrupted' && S.save.run === 'normal' ? ' corrupted' : '');
@@ -472,22 +584,21 @@
     else if (!fr) { big = highest ? 'Best by the end: …' : goalTxt + ' in …'; verdict = '<span class="verdict wait"><span class="busy"></span>Forecasting</span>'; }
     else if (highest) {
       const corr = fr.finalRun === 'corrupted';
-      big = 'Best by the end: ' + (corr ? 'corrupted ' : '') + (corr && fr.finalBest > ROUGH_FROM ? '~' : '') + 'W' + int(fr.finalBest);
+      big = 'Best by the end: ' + (corr ? 'corrupted ' : '') + 'W' + int(fr.finalBest);
       const rw = EP.data.rewards[fr.finalRun], lastR = rw[rw.length - 1].wave, gotR = rw.filter(r => r.wave <= fr.finalBest).pop();
       const allAt = (fr.timeline.find(p => p.run === fr.finalRun && p.best >= lastR) || {}).h;
       if (S.save.run === 'corrupted' && (S.save.bestWave || 1) >= lastR) verdict = '<span class="verdict ok">All rewards earned</span>';
       else if (fr.finalRun === 'corrupted' && fr.finalBest >= lastR) verdict = '<span class="verdict ok">All rewards by ' + esc(fmtDate(now + allAt * 3600e3)) + '</span>';
       else if (!corr) verdict = '<span class="verdict risk">W100 not reached: corruption stays locked</span>';
       else verdict = '<span class="verdict wait">Rewards up to W' + (gotR ? gotR.wave : 0) + ' of W' + lastR + '</span>';
-      if (fr.corruptedAt != null) sub = 'Forecast corrupts at W100 in about ' + fmtH(fr.corruptedAt) + '.';
+      if (fr.corruptedAt != null) sub = 'Forecast corrupts at W100 in about ' + fmtH(Math.max(0, fr.corruptedAt - ago)) + '.';
       if (fr.truncated) sub += ' Forecast stopped early at ' + fmtH(fr.hoursSimulated) + ' (took too long).';
     }
-    else if (fr.reached) { big = goalTxt + ' in ' + fmtH(fr.etaH); verdict = '<span class="verdict ok">On track · ' + esc(fmtDate(now + fr.etaH * 3600e3)) + '</span>'; }
+    else if (fr.reached) { big = goalTxt + ' in ' + fmtH(Math.max(0, fr.etaH - ago)); verdict = '<span class="verdict ok">On track · ' + esc(fmtDate(now + fr.etaH * 3600e3)) + '</span>'; }
     else if (fr.truncated) { big = goalTxt + ' after ' + fmtH(fr.hoursSimulated) + '+'; verdict = '<span class="verdict wait">Forecast cut short (took too long)</span>'; }
     else { big = 'Best ~' + (fr.finalRun === 'corrupted' ? 'corrupted ' : '') + 'W' + fr.finalBest + ' by the end'; verdict = '<span class="verdict risk">' + goalTxt + ' not reached in time</span>'; }
     const showN = S.save.run === 'normal', showC = S.save.run === 'corrupted' || st.goal !== 'normal100';
-    const rough = highest && fr && fr.finalRun === 'corrupted' && fr.finalBest > ROUGH_FROM;
-    let h = '<div class="panel goal"><h2>Forecast' + hlp('forecast') + '</h2><div class="big">' + esc(big) + '</div>' + verdict + (sub ? '<p class="note">' + esc(sub) + '</p>' : '') + (rough ? past500Note : '') + expNote();
+    let h = '<div class="panel goal"><h2>Forecast' + hlp('forecast') + (fr && planComing() && !planReady() ? UPD : '') + '</h2><div class="big">' + esc(big) + '</div>' + verdict + goalPrompt() + (sub ? '<p class="note">' + esc(sub) + '</p>' : '') + expNote();
     if (showN) h += '<h3>' + (showC ? 'Normal run' : 'Best wave over time') + '</h3><div class="fig" id="fc-n"><svg></svg></div>';
     if (showC) h += '<h3>Corrupted run</h3>' + (fr && S.save.run === 'normal' && !fr.timeline.some(p => p.run === 'corrupted') ? '<p class="note">Corruption isn\'t reached before the event ends (it needs W100 in the normal run).</p>' : '<div class="fig" id="fc-c"><svg></svg></div>');
     const rk = res('rank'), mc = res('mc');
@@ -499,7 +610,7 @@
     let gl = '';
     if (highest) {
       if (st.gems === 'custom') gl = g ? 'spending up to ' + int(g.cap) + '; the plan uses ' + int(fr ? fr.gemsSpent || 0 : 0) + '.' : '';
-      else if (st.gems === 'all') gl = g ? 'Buying every gem upgrade: ' + int(g.toMax.bars) + ' gem bars (' + int(g.toMax.gems) + ' gems) left to spend' + (g.extra ? ', about ' + int(g.extra) + ' more gems than you have.' : '; you have enough.') : '';
+      else if (st.gems === 'all') gl = g ? 'Buying every gem upgrade: ' + int(g.toMax.bars) + ' gem bars (' + int(g.toMax.gems) + ' gems' + (g.toMax.later > 0 ? ', ' + int(g.toMax.later) + ' of them after corrupting' : '') + ') left to spend' + (g.extra ? ', about ' + int(g.extra) + ' more gems than you have.' : '; you have enough.') : '';
       else gl = st.gems === 'min' ? 'No gems planned: a gem minimum needs a wave goal (Normal or Corrupted).' : 'Not spending gems.';
     } else if (!done) {
       if (st.gems === 'none') {
@@ -512,11 +623,13 @@
       } else if (st.gems === 'min') {
         if (!g) gl = '<span class="busy"></span>Finding the minimum gems…';
         else if (g.gems === 0) gl = 'No gems needed for this goal.';
+        else if (g.gems === null && g.truncated) gl = 'The gem check took too long to finish.';
+        else if (g.gems && g.truncated) gl = '<b class="goldt">Spending ' + int(g.gems) + ' gems</b> makes it, but the search for a smaller amount took too long to finish.';
         else if (g.gems) gl = '<b class="goldt">Minimum: spend ' + int(g.gems) + ' gems</b> (' + int(g.gems / 15) + ' gem bars) on the gem upgrades in Upgrade Priority. You have ' + int(g.have) + ' counting gem bars' + (g.extra ? ', so about ' + int(g.extra) + ' more are needed (reward gems on the way cover part of it).' : '.');
         else gl = 'Even maxing every gem upgrade would not make it in time.';
       } else if (st.gems === 'custom') {
         gl = g ? 'spending up to ' + int(g.cap) + '; the plan uses ' + int(fr ? fr.gemsSpent || 0 : 0) + (g.extra ? ' (about ' + int(g.extra) + ' more than you have).' : '.') : '<span class="busy"></span>Planning with your gem limit…';
-      } else if (g) gl = 'Buying every gem upgrade: ' + int(g.toMax.bars) + ' gem bars (' + int(g.toMax.gems) + ' gems) left to spend' + (g.extra ? ', about ' + int(g.extra) + ' more gems than you have.' : '; you have enough.');
+      } else if (g) gl = 'Buying every gem upgrade: ' + int(g.toMax.bars) + ' gem bars (' + int(g.toMax.gems) + ' gems' + (g.toMax.later > 0 ? ', ' + int(g.toMax.later) + ' of them after corrupting' : '') + ') left to spend' + (g.extra ? ', about ' + int(g.extra) + ' more gems than you have.' : '; you have enough.');
     }
     if (fr && fr.events.length) h += '<details class="fms"><summary>Forecast milestones and buys (' + fr.nBuys + ' buys)</summary><p class="fmh">Milestones</p><ul class="list small">' +
       fr.events.map(e => '<li>' + fmtH(e.h) + ': ' + esc(e.text) + '</li>').join('') + '</ul>' + buysSummary(fr) + '</details>';
@@ -547,7 +660,7 @@
     if (gs.highest) {
       const maxW = run === fr.finalRun ? fr.finalBest : top;
       if (maxW >= cutoff * 0.55 || run === 'normal') lines.push([cutoff, 'var(--chGoal)', (run === 'normal' ? 'rewards end, corrupt' : 'rewards end') + ' W' + cutoff]);
-      if (run === fr.finalRun) lines.push([maxW, 'var(--chMax)', 'max ~W' + int(maxW) + (run === 'corrupted' && maxW > ROUGH_FROM ? ' (rough)' : '')]);
+      if (run === fr.finalRun) lines.push([maxW, 'var(--chMax)', 'max ~W' + int(maxW)]);
     } else if (gs.run === run) lines.push([gs.wave, 'var(--chGoal)', 'goal W' + gs.wave]);
     else if (run === 'normal') lines.push([100, 'var(--chGoal)', 'corrupt at W100']);
     const ymax = Math.max(top, 10, ...lines.map(l => l[0])) * 1.1;
@@ -574,15 +687,22 @@
     s.innerHTML = g;
   }
   function drawForecast() { drawGraph('fc-n', 'normal'); drawGraph('fc-c', 'corrupted'); }
-  // If the chosen goal can't be reached in time (with the gem setting), switch to Highest before event end, unless the player picked it on purpose.
-  function autoSwitch() {
-    const st = S.settings, f = R.forecast, g = R.gems;
-    if (!f || st.goal === 'highest' || st.goalPinned || f.result.reached || f.result.truncated) return;
-    if (g && g.result && g.result.truncated) return;   // a search cut short proves nothing
-    if (S.save.run === APP.goalSpec(S).run && S.save.bestWave >= APP.goalSpec(S).wave) return;
-    if (st.gems === 'min' && (!g || (g.result && g.result.gems !== null))) return;
-    S.ui.autoNote = APP.goalSpec(S).label + ' can\'t be reached before the event ends' + (st.gems === 'none' ? ' without gems' : '') + ', so the goal switched to Highest before event end. Pick it again to see how close you get.';
-    st.goal = 'highest'; refreshPriorities(); APP.store(S); runPlan();
+  // When the forecast can't reach the chosen goal in time (with the gem setting), the player is asked whether to switch to
+  // Highest before event end. It never switches by itself. Their answer is kept for that run, goal and gem setting (S.ui.goalKept).
+  function goalAsk() {
+    const st = S.settings, f = R.key === planKey() && res('forecast'), g = res('gems');
+    if (!f || R.hold || st.goal === 'highest' || S.ui.goalKept === planKey() || f.result.reached || f.result.truncated) return false;
+    if (g && g.result && g.result.truncated) return false;   // a search cut short proves nothing
+    if (S.save.run === APP.goalSpec(S).run && S.save.bestWave >= APP.goalSpec(S).wave) return false;
+    return !(st.gems === 'min' && (!g || (g.result && g.result.gems !== null)));
+  }
+  const goalWave = () => 'Wave ' + APP.goalSpec(S).wave;
+  function goalPrompt() {
+    if (!goalAsk()) return '';
+    const fr = res('forecast').result;
+    return '<div class="callout gask" id="goal-ask" tabindex="-1"><b>' + goalWave() + ' is probably out of reach</b><p>The forecast gets you to about ' + 'W' + int(fr.finalBest) + (fr.finalRun === 'corrupted' && S.save.run === 'normal' ? ' in the corrupted run' : '') + ' before the event ends' + (S.settings.gems === 'none' ? ', without spending gems' : '') + '. ' +
+      'Switching your goal to Highest before event end is highly recommended: your upgrades are then chosen for the best wave you can still reach.</p>' +
+      '<div class="cfb"><button class="btn" data-act="goalSwitch">Switch to Highest</button><button class="btn sec2" data-act="goalKeep">Keep ' + goalWave() + '</button></div></div>';
   }
   // ---------- Upgrade Priority on the Plan tab: one section per tab, each with a button to that tab
   // The next n purchases for a currency, in the order the forecast buys them (it re-plans after each purchase, so
@@ -629,13 +749,29 @@
   // held. An upgrade whose "Save for" time has passed since then is marked ready and can be ticked off.
   function sinceCkH() { const t = S.ui.lastCheckIn; return t ? Math.max(0, Math.min((Date.now() - t) / 3600e3, S.settings.founder ? 24 : 12)) : 0; }
   function earnedSince(c) { return Math.max(0, incomeOf(c) * sinceCkH() - ((S.ui.ckSpent || {})[c] || 0)); }
+  // The ranking holds the gain of each upgrade's next level. For later levels in a list the worker is asked for that level's own
+  // gain (over the level before it, on the build the ranking was made from). Answers stay with the ranking they belong to.
+  let gainWant = null, gainAsked = '';
+  function laterGain(r, o, rows) {
+    const k = o.id + ':' + o.rank, g = (r.gains || {})[k]; if (g) return g;
+    if (!r.src) return {};
+    if (!gainWant || gainWant.r !== r) gainWant = { r, rows: {} };
+    gainWant.rows[k] = { id: o.id, rank: o.rank, above: rows.slice(0, rows.indexOf(o)).map(x => ({ id: x.id, to: x.rank })) };
+    clearTimeout(laterGain.t); laterGain.t = setTimeout(askGains, 0);
+    return { wait: true };
+  }
+  function askGains() {   // after a plan, never during one; one question at a time
+    const w = gainWant; if (!w || busy || !worker) return;
+    const sig = w.r.key + Object.keys(w.rows).join(); if (sig === gainAsked) return;
+    gainAsked = sig; gainWant = null; worker.postMessage({ type: 'gains', key: w.r.key, input: JSON.parse(w.r.src), rows: Object.values(w.rows) });
+  }
   function hydrate(rows, cs) {
     const r = res('rank'), left = {}, extra = {}, saved = {};
     [].concat(cs).forEach(c => { left[c] = walletGet(c) || 0; extra[c] = earnedSince(c); });
     return rows.map(o => {
       const list = o.c === 'gemBars' ? gemList() : (r.byCur[o.c] || []), it = EP.items[o.id];
       const known = list.find(y => y.id === o.id && y.rank === o.rank && (!y.steps || y.steps.length === 1));
-      const x = known || { id: o.id, name: it.def.name, rank: o.rank, cost: EP.itemCost(o.id, o.rank), kind: it.kind };
+      const x = known || Object.assign({ id: o.id, name: it.def.name, rank: o.rank, cost: EP.itemCost(o.id, o.rank, S.save.run), kind: it.kind }, laterGain(r, o, rows));
       const row = { x, c: o.c };
       if (saved[o.c]) row.st = 'then';
       else if (x.cost <= left[o.c]) { row.st = 'buy'; left[o.c] -= x.cost; }
@@ -648,7 +784,7 @@
   // off when its rank is bought (Buy, + or typing it in) and is not replaced. When all 10 are bought, the planner runs
   // again and the next 10 are made. The set is also redone when the run, goal, gem setting, snowflake order or
   // unlocked bar types change, or with Refresh order.
-  const PRIO_SET = 10;
+  const PRIO_SET = 10, UPD = '<span class="upd"><span class="busy"></span>Updating</span>';
   const prioTab = cs => cs.includes('coins') ? 'training' : cs.includes('snow') ? 'snow' : 'refinery';
   const prioOpen = o => { const r = EP.rankOf(S.save, o.id); return r < o.rank && o.rank <= EP.itemMax(S.save, o.id); };
   function prioRows(cs, n) {
@@ -659,17 +795,22 @@
     const st = S.settings, tab = prioTab(cs), key = [S.save.run, st.goal, st.gems + (st.gems === 'custom' ? ':' + (+st.gemCustom || 0) : ''), cs.join('+')].join('|');
     S.ui.prio = S.ui.prio || {};
     let P = S.ui.prio[tab];
-    if (!P || P.key !== key) P = S.ui.prio[tab] = { key, rows: [], total: 0 };
-    let rows = P.rows.filter(prioOpen);
-    if (!rows.length) {
-      const after = Math.max(P.syncAfter || 0, S.ui.prioSyncAfter || 0);
-      if (!R.forecast || (after && !(R.t0 >= after))) return none;   // wait for a plan made from your current ranks
-      delete P.syncAfter;
-      rows = planOrder(cs, PRIO_SET).filter(prioOpen).map(o => ({ id: o.id, rank: o.rank, c: o.c }));
-      P.rows = rows.slice(); P.total = rows.length; APP.store(S);
-      if (!rows.length) return [];
+    if (!P || P.key !== key) P = S.ui.prio[tab] = { key, rows: [], total: 0, redo: true };
+    let rows = P.rows.filter(prioOpen), old = false;
+    if (P.redo || !rows.length) {
+      if (planReady()) {   // only from a plan made from exactly what's entered now, so it includes the last purchase
+        rows = planOrder(cs, PRIO_SET).filter(prioOpen).map(o => ({ id: o.id, rank: o.rank, c: o.c }));
+        P.rows = rows.slice(); P.total = rows.length; P.made = ranksNow(); delete P.redo; APP.store(S);
+        if (!rows.length) return [];
+      } else {
+        if (!P.redo && !P.total) return [];   // the last plan found nothing here: that stands until the next one
+        if (!planComing() && !(R.error && R.keys && sameAll(R.keys, planNow().keys))) schedule();   // never wait for a plan nobody asked for
+        if (!rows.length) return none;
+        old = true;
+      }
     }
     const out = hydrate(rows.slice(0, n), cs);
+    if (old) { out.old = true; out.forEach(r => { r.old = true; }); }
     out.left = rows.length; out.total = P.total || rows.length;
     return out;
   }
@@ -694,7 +835,8 @@
   // first, so its Buy is shown greyed out ("Buy rank 3 first") instead of leaving a gap in the list.
   const waitBtn = (r, cls) => { const it = EP.items[r.x.id], prev = r.x.rank - 1, lab = (it && it.kind === 'tree' ? 'lv ' : 'rank ') + prev;
     return '<button class="btn sec2 bwait' + (cls || '') + '" disabled title="Buy ' + esc(r.x.name) + ' ' + lab + ' first" aria-label="Buy ' + esc(r.x.name) + ' ' + lvOf(r.x) + ': buy ' + lab + ' first">Buy</button>'; };
-  const buyCell = (r, cls) => showBuy(r) ? boughtBtn(r, cls) : !isNext(r) && (S.settings.buyAny === true || r.st === 'buy' || r.st === 'ready') ? waitBtn(r, cls) : '<span></span>';
+  const oldBtn = cls => '<button class="btn sec2 bwait' + (cls || '') + '" disabled title="Updating the list">Buy</button>';   // same size as Buy, so nothing moves
+  const buyCell = (r, cls) => r.old && showBuy(r) ? oldBtn(cls) : showBuy(r) ? boughtBtn(r, cls) : !isNext(r) && (S.settings.buyAny === true || r.st === 'buy' || r.st === 'ready') ? waitBtn(r, cls) : '<span></span>';
   const boughtBtn = (r, cls) => '<button class="btn' + (cls || '') + (canAfford(r) ? '' : ' sec2') + '" data-act="prioBuy" data-cur="' + r.c + '" data-id="' + r.x.id + '" data-rank="' + r.x.rank + '" aria-label="Buy ' + esc(r.x.name) + ' ' + lvOf(r.x) + '">Buy</button>';
   const tierKey = c => c === 'gemBars' ? 'gem' : /^t\d$/.test(c) ? c : '';
   function barTag(c) { return '<span class="bart"><i>' + APP.curIcon(c) + '</i>' + esc(unitOf(c)) + '</span>'; }
@@ -708,7 +850,7 @@
     if (rows.hold) return h + '<p class="small" style="margin:0">Waiting for your new boon picks. <button class="linkb" data-act="goBoons">Add them on the Boons tab</button></p></div>';
     if (rows.pending) return h + '<p class="small" style="margin:0"><span class="busy"></span>Planning your next ' + PRIO_SET + ' upgrades…</p></div>';
     if (!rows.length) return h + '<p class="small" style="margin:0">Nothing here helps your goal right now.</p></div>';
-    h += '<p class="small dim" style="margin:-4px 0 10px">' + (rows.total - rows.left) + ' of ' + rows.total + ' bought</p>';
+    h += '<p class="small dim" style="margin:-4px 0 10px">' + (rows.old ? UPD : (rows.total - rows.left) + ' of ' + rows.total + ' bought') + '</p>';
     const a = rows[0], x = a.x, tk = tierKey(a.c);
     h += '<div class="upf' + (tk ? ' tc-' + tk : '') + '"><span class="bn">1</span><i>' + APP.iconFor(x.id) + '</i><div class="upb"><div class="t">' + esc(x.name) + ' <span class="dim">' + lvOf(x) + '</span> ' + tagHtml(a) + '</div>' +
       gainLine(x, a.c) + '</div>' +
@@ -726,8 +868,16 @@
       gainLine(x, c) + '</div>' +
       buyCell(o) + '</div>';
   }
+  // On the Plan tab, lists stay put while you buy. Once you've bought something from another tab's list, this one was made
+  // without it: say so, with a button. One plan covers every list, so it updates all the lists this is true for.
+  const otherBuys = tab => { const P = (S.ui.prio || {})[tab]; if (!P || P.redo || !P.made) return null; const b = boughtSince(P.made), o = ['refinery', 'training', 'snow'].filter(t => t !== tab && b[t]); return o.length ? o.map(t => [t, b[t]]) : null; };
+  function listNote(tab) {
+    const o = otherBuys(tab); if (!o || planComing() || (R.hold && EP.unplacedBoonPicks(S.save))) return '';
+    const n = o.reduce((a, x) => a + x[1], 0), name = { refinery: 'Refinery', training: 'Training', snow: 'Snowflake' };
+    return '<div class="lnote"><span>Made before you bought ' + o.map(([t, k]) => k + ' ' + name[t]).join(' and ') + ' upgrade' + (n > 1 ? 's' : '') + '.</span><button class="btn sec2" data-act="listsNow" aria-label="Update this list">Update</button></div>';
+  }
   function bnSec(tab, title, icon, held, body) {
-    return '<div class="cur bns"><div class="hd"><i>' + icon + '</i><b>' + esc(title) + '</b>' + (held ? '<span class="hdl">' + held + '</span>' : '') + '</div>' + body +
+    return '<div class="cur bns" data-list="' + tab + '"><div class="hd"><i>' + icon + '</i><b>' + esc(title) + '</b>' + (held ? '<span class="hdl">' + held + '</span>' : '') + '</div>' + listNote(tab) + body +
       '<button class="btn sec2 bngo" data-act="tab" data-v="' + tab + '">Go to ' + esc(title) + ' →</button></div>';
   }
   function buyNextSection(tab, title, icon, c) {
@@ -743,6 +893,7 @@
     // only bar types with an upgrade worth buying
     let body = blocks.map(({ c, name }) => {
       const row = refRows.find(o => o.c === c) || hydrate(planOrder(c, 1), c)[0];
+      if (row && planComing() && !planReady()) row.old = true;   // outside the set: from the plan before
       return row ? '<div class="bnt"><span><i>' + APP.curIcon(c) + '</i>' + esc(name) + '</span><span class="dim">' + int(walletGet(c) || 0) + ' held</span></div>' + nextRow(row) : '';
     }).join('') || '<p class="small dim" style="margin:6px 0 0">Nothing here helps your goal right now.</p>';
     return bnSec('refinery', 'Refinery', APP.icon('ingot'), '', body);
@@ -751,8 +902,8 @@
     const r = res('rank');
     let buy;
     if (r) {
-      buy = '<div class="panel o4"><h2>Upgrade Priority' + hlp('priority') + '</h2>' +
-        buyNextRefinery() + buyNextSection('training', 'Training', APP.icon('training'), 'coins') + buyNextSection('snow', 'Snowflakes', APP.icon('snow'), 'snow') + '</div>';
+      const lists = buyNextRefinery() + buyNextSection('training', 'Training', APP.icon('training'), 'coins') + buyNextSection('snow', 'Snowflakes', APP.icon('snow'), 'snow');
+      buy = '<div class="panel o4"><h2>Upgrade Priority' + hlp('priority') + (Object.values(S.ui.prio || {}).some(p => p.redo) && planComing() ? UPD : '') + '</h2>' + lists + '</div>';
     } else buy = '<div class="panel o4"><span class="busy"></span>Ranking upgrades…</div>';
     const err = R.error ? '<div class="panel bad" style="margin-bottom:16px">' + esc(R.error) + '</div>' : '';
     main.innerHTML = err + wavePrompt().replace('o0', '') + heldStrip(ALL_KEYS(), 'Resources held') + '<div class="plan"><div class="ptop">' + goalPicker().replace('<div class="panel">', '<div class="panel o1">') + runPanel().replace('<div class="panel">', '<div class="panel o2">') + '</div>' +   // goal and run type share a row, so they're the same height
@@ -773,15 +924,52 @@
     const mean = pts.reduce((a, p) => a + p[0] * p[1], 0) / tot, sd = Math.sqrt(pts.reduce((a, p) => a + (p[0] - mean) * (p[0] - mean) * p[1], 0) / tot);
     return Object.assign({ pts, tot, min: pts[0][0], max: pts[pts.length - 1][0], mean, sd, parts: (share > 0) + (share < 1) }, qs);
   }
-  // Average live run length. The simulated pace matched recorded live runs within about 5% from W1 to W405
-  // (test/validate.js sections 7, 11, 18), so it's shown as a plain estimate up to there and as rough beyond.
-  const TIME_SURE_TO = 450;
-  function runTimeLine(mc, q) {
+  // Wave Reach: the best wave of 24, 48 and 72 h of play (Playstyle hours, offline up to its limit) with the build
+  // unchanged, from many simulated spans (EP.bestOfDays).
+  const SPANS = 10000;
+  // Settings → Appearance → Wave Reach time span: 24, 48 or 72 h on the bar (24 unless set). The other two are the sub-cards in Details.
+  const REACH_H = [24, 48, 72], reachH = () => REACH_H.includes(+S.settings.reachSpan) ? +S.settings.reachSpan : 24;
+  function reachSpans(mc) {
+    const st = S.settings, share = Math.min(1, Math.max(0, (+st.liveHours || 0) / 24)), big = deepOf(mc.key), src = big || mc;
+    const offH = 24 * (1 - share) * EP.offlineFactor({ share, checkInH: +st.checkInH || 6, awayH: st.awayH == null ? APP.DAY_AWAY : +st.awayH, offlineCapH: st.founder ? 24 : 12 });
+    const key = share + '|' + offH, m = reachSpans.m; if (m && m.src === src && m.key === key) return m.r;
+    const ends = h => { const a = []; h.forEach(([w, c]) => { while (c--) a.push(w); }); return a.sort((x, y) => x - y); };
+    const L = big ? { ends: ends(big.live), sec: big.liveSec } : { ends: mc.live.ends, sec: mc.liveTime.mean }, O = big ? { ends: ends(big.off), sec: big.offSec } : { ends: mc.off.ends, sec: mc.offSec };
+    const b = EP.bestOfDays(L, O, { liveH: share * 24, offH, days: 3, spans: SPANS, seed: 7 });
+    const one = a => {
+      const q = f => a[Math.min(SPANS - 1, Math.floor(f * SPANS))], mean = a.reduce((x, y) => x + y, 0) / SPANS, n = new Map(); a.forEach(v => n.set(v, (n.get(v) || 0) + 1));
+      return { pts: [...n], tot: SPANS, mean, sd: Math.sqrt(a.reduce((x, y) => x + (y - mean) * (y - mean), 0) / SPANS), max: a[SPANS - 1],
+        p3: q(0.03), p5: q(0.05), p20: q(0.2), p25: q(0.25), p50: q(0.5), p75: q(0.75), p80: q(0.8), p95: q(0.95), p97: q(0.97) };
+    };
+    const half = EP.bestOfDays(L, O, { liveH: share * 12, offH: offH / 2, days: 1, spans: SPANS, seed: 7 });   // 12 h: half a day of the same mix
+    const modes = (share > 0) + (share < 1), over = (a, w) => a.reduce((n, v) => n + (v > w), 0) / SPANS;
+    const r = { d: b.best.map(one), runs: k => b.runsDay * k, modes, sims: (big || mc).n * modes, done: !!big, beat: w => [over(half.best[0], w), over(b.best[0], w)] };
+    reachSpans.m = { src, key, r }; return r;
+  }
+  const aboutRuns = n => { const v = n < 100 ? Math.round(n) : n < 1000 ? Math.round(n / 10) * 10 : Math.round(n / 100) * 100; return int(v) + ' run' + (v === 1 ? '' : 's'); };
+  // New Best % sub-card: the chance to beat your best wave in 12 and in 24 h of play with this build (same stretches as the bar).
+  function newBestCard(sp) {
+    const pc = v => v >= 0.995 ? '>99%' : v < 0.01 ? '<1%' : Math.round(v * 100) + '%', b = sp.beat(S.save.bestWave || 1);
+    return '<div class="rtc nbc"><p class="rth">New Best %' + hlp('newBest') + '</p>' + ['12h', '24h'].map((h, i) => '<div class="rtr"><span>' + h + '</span><b>' + pc(b[i]) + '</b></div>').join('') + '</div>';
+  }
+  // Says which estimate the bar shows: the plan's own runs first (quick), then the many more from the background worker (askDeep).
+  const deepSay = modes => 'Simulating ' + int(deepN * modes) + ' more runs in the background… <b>' + deepPct + '%</b>';
+  function estNote(mc, sp) {
+    if (sp.done) return '<p class="est ok">✓ <b>Full estimate</b> from ' + int(sp.sims) + ' simulated runs.</p>';
+    const first = '<p><b>Quick estimate</b> from the first ' + int(sp.sims) + ' simulated runs. ';
+    if (deepBad === mc.key) return '<div class="est">' + first + 'The longer simulation stopped early. Reload the page to try again.</p></div>';
+    if (planNow().keys.mc !== mc.key) return '<div class="est">' + first + 'Your build has changed since, so it will be worked out again.</p></div>';
+    const on = deepKey === mc.key; if (!on) { deepPct = 0; deepN = DEEP_N; }
+    return '<div class="est run">' + first + 'The range can still change, mostly at its ends.</p><p class="estp"><span class="busy"></span><span data-modes="' + sp.modes + '">' + deepSay(sp.modes) + '</span></p>' +
+      '<div class="estb" role="progressbar" aria-label="Longer simulation" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + deepPct + '"><i style="width:' + deepPct + '%"></i></div><p class="small dim">The range updates by itself when they\'re done. You can keep using the planner.</p></div>';
+  }
+  // Average live run length. The simulated pace matched recorded live runs within about 5% from W1 to W405 (test/validate.js
+  // sections 7, 11, 18) and a second simulator within 3% up to about W1300.
+  function runTimeLine(mc) {
     const t = mc.liveTime; if (!t || !(t.mean > 0) || (+S.settings.liveHours || 0) <= 0) return '';
     const m = s => { const v = s / 60; return v < 1 ? '<1 min' : v < 90 ? Math.round(v) + ' min' : (v / 60).toFixed(1) + ' h'; };
-    const rough = mc.live.p50 > TIME_SURE_TO;
-    return '<div class="rtc"><p class="rth">Live run time' + hlp('runTime') + '</p><div class="rtr"><span>Average</span><b>' + (rough ? '~' : '') + m(t.mean) + '</b></div>' +
-      '<div class="rtr"><span>Typical</span><b>' + (t.p10 >= 60 && t.p90 < 5400 ? Math.round(t.p10 / 60) : m(t.p10)) + '–' + m(t.p90) + '</b></div>' + (rough ? '<p class="small dim">Rough past W' + TIME_SURE_TO + '</p>' : '') + '</div>';
+    return '<div class="rtc"><p class="rth">Live run time' + hlp('runTime') + '</p><div class="rtr"><span>Average</span><b>' + m(t.mean) + '</b></div>' +
+      '<div class="rtr"><span>Typical</span><b>' + (t.p10 >= 60 && t.p90 < 5400 ? Math.round(t.p10 / 60) : m(t.p10)) + '–' + m(t.p90) + '</b></div>' + '</div>';
   }
   // Recent runs entered by the player, checked against the simulated spread: is a bad streak just luck?
   function buildSig() { const p = EP.panel(EP.computeStats(S.save)); return [S.save.run, p.maxHp, p.atk, p.armor, p.dodge, p.critCh, p.critDmg, p.lsCh, p.lsAmt, p.regen, p.atkTime].join('|'); }
@@ -806,7 +994,7 @@
     const w = r.v && r.v.length && !stale ? r.v : [];
     const draft = S.ui.myRunsDraft != null ? S.ui.myRunsDraft : w.join(', ');
     let h = '<div class="panel stuck' + (cls ? ' ' + cls : '') + '"><h2>Stuck? Check your last runs' + hlp('stuck') + '</h2>' +
-      '<form class="mrf" data-myrunsform="1" autocomplete="off"><input type="text" inputmode="decimal" autocomplete="off" enterkeyhint="go" data-myruns="1" placeholder="e.g. 372, 390, 355" value="' + esc(draft) + '" aria-label="Waves your last runs ended at, separated by commas">' +
+      '<form class="mrf" data-myrunsform="1" autocomplete="off"><input type="text" inputmode="text" autocapitalize="off" spellcheck="false" autocomplete="off" enterkeyhint="go" data-myruns="1" placeholder="e.g. 372, 390, 355" value="' + esc(draft) + '" aria-label="Waves your last runs ended at, separated by commas">' +
       '<div class="mrb"><button class="btn" type="submit">Check</button>' + (w.length || draft ? '<button class="btn sec2" type="button" data-act="myRunsClear">Clear</button>' : '') + '</div></form>';
     if (stale) h += '<p class="small dim">Your stats changed since you entered runs, so they were cleared. Enter runs from your current build.</p>';
     if (w.length && !mc) h += '<p><span class="busy"></span>Simulating runs…</p>';
@@ -830,20 +1018,22 @@
     if (document.activeElement === inp) inp.blur();   // closes the phone keyboard so the answer is in view
     APP.store(S); render();
   }
-  const RR_TIP = 'Hover, tap or slide along the bar to see how often runs end there.';
+  const RR_TIP = 'Hover, tap or slide along the bar to see how likely each wave is.';
   // Blocks on the Wave Reach bar: fewer as the screen narrows, so each stays about 18-20 px wide to hover or tap
   const reachBlocks = () => { const w = window.innerWidth; return w < 420 ? 16 : w < 600 ? 20 : w < 900 ? 24 : 40; };
-  // Settings → Appearance → Wave Reach details: spread figures and the odds of reaching your next reward wave in one run.
-  function reachDetail(q) {
+  // Settings → Appearance → Wave Reach details: spread and reward odds for the time span on the bar, then the best wave of the other two spans.
+  function reachDetail(q, sp) {
     if (!S.settings.reachDetail) return '';
     const run = S.save.run, best = S.save.bestWave || 1, rw = (EP.data.rewards[run] || []), nx = rw.find(r => r.wave > best);
     const share = w => q.pts.reduce((a, p) => a + (p[0] >= w ? p[1] : 0), 0) / q.tot;
-    const pc = v => v >= 0.995 ? '>99%' : v > 0 && v < 0.001 ? '<0.1%' : v < 0.01 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
-    const next = nx ? '<div><b>' + pc(share(nx.wave)) + '</b><span>reach W' + nx.wave + ' (next reward)</span></div>'
+    const pc = v => v >= 0.995 ? '>99%' : v < 0.001 ? '<0.1%' : v < 0.01 ? (v * 100).toFixed(1) + '%' : Math.round(v * 100) + '%';
+    const next = nx ? '<div><b>' + pc(share(nx.wave)) + '</b><span>reach W' + nx.wave + ' (next reward) in ' + reachH() + 'h</span></div>'
       : '<div><b>✓</b><span>' + (run === 'normal' ? 'all normal-run rewards' : 'all rewards earned') + '</span></div>';
+    const span = (d, h) => '<div class="rrsp"><p class="rth">Best wave in ' + h + 'h</p><p class="small dim">About ' + aboutRuns(sp.runs(h / 24)) + '</p>' +
+      [['Min', 'W' + d.p3], ['Typical', 'W' + d.p50], ['Max', 'W' + d.p97], ['Most likely', d.p20 === d.p80 ? 'W' + d.p20 : 'W' + d.p20 + '–W' + d.p80]].map(x => '<div class="rtr"><span>' + x[0] + '</span><b>' + x[1] + '</b></div>').join('') + '</div>';
     return secLab('Details' + hlp('reachDetail')) + '<div class="kv rrdet">' +
       '<div><b>±' + Math.round(q.sd) + '</b><span>standard deviation</span></div>' +
-      '<div><b>W' + q.p25 + '–W' + q.p75 + '</b><span>interquartile range</span></div>' + next + '</div>';
+      '<div><b>W' + q.p25 + '–W' + q.p75 + '</b><span>interquartile range</span></div>' + next + '</div><div class="rrsps">' + REACH_H.map((h, i) => h === reachH() ? '' : span(sp.d[i], h)).join('') + '</div>';
   }
   function renderFight() {
     const st = EP.computeStats(S.save), pn = EP.panel(st), mc = res('mc'), rk = res('rank'), d = EP.data;
@@ -870,52 +1060,52 @@
       ['Crit Damage', x => (+x.critDmg.toFixed(2)) + 'x', em.critDmg ? sg(em.critDmg, 'x') : ''],
       ['Attack Time', x => (+x.atkTime.toFixed(2)) + 's', em.atkTime ? sg(em.atkTime, 's') : ''],
       ['Health Regen', x => x.regen ? fmt(x.regen) + '/s' : '—', ''],
-      ['Special', x => x.enrage ? 'Enrage <' + x.enrage.belowHpPct + '% HP' : x.boss ? 'Boss' : '—', ''],
-      ['Coins Dropped', x => fmt(Math.floor(x.coinBase * EP.coinFactor(w) * st.player.coinBonus / 100)), '']
+      ['Special', x => x.boss ? 'Boss' : '—', ''],
+      ['Coins Dropped', x => fmt(EP.coinsFor(x, st.player.coinBonus)), '']
     ];
     const enemy = '<div class="panel f2"><div class="ehd"><h2 style="margin:0">Enemy Stats</h2><label for="e-wave" class="small mute">at wave <input id="e-wave" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-num="1" min="1" data-ui="enemyWave" value="' + w + '"></label></div>' +
       '<div class="scroll"><table class="etab"><thead><tr><th>Stat</th>' + (hasDeb ? '<th class="deb">Your debuffs</th>' : '') + list.map(o => '<th>' + esc(o.def.name) + '</th>').join('') + '</tr></thead><tbody>' +
       rows.map(([lab, f, deb]) => '<tr><th scope="row">' + lab + '</th>' + (hasDeb ? '<td class="deb">' + (deb || '') + '</td>' : '') + list.map(o => '<td>' + esc(f(o.x)) + '</td>').join('') + '</tr>').join('') +
-      '</tbody></table></div></div>';
-    // run reach: one distribution, live runs and offline (tick-replayed) runs mixed by hours played live per day
+      '</tbody></table></div>' + (!d.core.enrage ? '' : '<p class="small mute">Any enemy enrages ' + Math.round(d.core.enrage.afterSec / st.eventSpeed) + ' seconds into a fight. Its attack then grows by ' + Math.round(d.core.enrage.atkPctPerSec * st.eventSpeed) + '% of its normal attack every second.</p>') + '</div>';
+    // Wave reach: the best wave of 24, 48 or 72 h of play (reachH) with this build unchanged (reachSpans)
     let reach = '<div class="panel f3"><h2>Min/Max Wave Reach' + hlp('reach') + '</h2>' + expNote();
-    const q = mc ? runMix(mc) : null;
+    const sp = mc ? reachSpans(mc) : null, hs = reachH(), q = sp && sp.d[REACH_H.indexOf(hs)];
     if (q) {
-      // Shown range: 3rd to 97th percentile (the rarest 1 run in 33 at each end is left off). One block per wave when
-      // the range is short, else 40 equal blocks. Colour by where a block sits among all runs, not by how tall it is:
+      // Shown range: 3rd to 97th percentile (the rarest 1 in 33 at each end is left off). One block per wave when the
+      // range is short, else 40 equal blocks. Colour by where a block sits among all bests of the span, not by how tall it is:
       // green = middle 60% (p20-p80), yellow = p5-p20 and p80-p95, red = the thin ends p3-p5 and p95-p97.
-      const lo = q.p3, hi = Math.max(q.p97, q.p3), span = hi - lo + 1, nb = Math.min(reachBlocks(), span), bw = span / nb;
+      const best = S.save.bestWave || 1, stretched = best > q.p97 && best <= q.max;   // a rare best still gets its place on the bar
+      const lo = q.p3, hi = stretched ? best : Math.max(q.p97, q.p3), span = hi - lo + 1, nb = Math.min(reachBlocks(), span), bw = span / nb;
       const tot = q.pts.reduce((a, p) => a + p[1], 0);
-      const below = v => q.pts.reduce((a, p) => a + (p[0] < v ? p[1] : 0), 0) / tot;   // share of runs ending before wave v
+      const below = v => q.pts.reduce((a, p) => a + (p[0] < v ? p[1] : 0), 0) / tot;   // share of bests below wave v
       const cnt = new Array(nb).fill(0); q.pts.forEach(([v, wt]) => { if (v >= lo && v <= hi) cnt[Math.min(nb - 1, Math.floor((v - lo) / bw))] += wt / tot; });
       const cls = cnt.map((c, i) => { const w0 = lo + i * bw, mid = below(w0) + c / 2;
         return mid < 0.05 || mid > 0.95 ? 'r' : mid < 0.2 || mid > 0.8 ? 'y' : 'g'; });
       const pos = v => Math.max(0, Math.min(100, (v - lo + 0.5) / span * 100));
-      const best = S.save.bestWave || 1;
       const pin = (v, row, cl, text) => { const x = pos(v), al = x > 72 ? 'r' : x < 28 ? 'l' : 'c';
         return '<span class="pin ' + cl + ' ' + al + '" style="left:' + x + '%;--row:' + row + '"><span>' + text + '</span></span>'; };
       const big = nb === span && nb <= 12;   // short range: each block names its wave and share
       const pct = c => (c * 100 < 1 && c ? '<1' : Math.round(c * 100)) + '%';
       const blocks = cnt.map((c, i) => { const w0 = Math.round(lo + i * bw), w1 = Math.round(lo + (i + 1) * bw) - 1;
-        const lower = below(w0), t = 'W' + w0 + (w1 > w0 ? '–W' + w1 : '') + ': ' + (c * 100 < 0.1 && c ? '<0.1' : (c * 100).toFixed(1)) + '% of runs end here · ' + Math.round(lower * 100) + '% end lower';
+        const lower = below(w0), t = 'W' + w0 + (w1 > w0 ? '–W' + w1 : '') + ': ' + (c * 100 < 0.1 && c ? '<0.1' : (c * 100).toFixed(1)) + '% chance your best lands here · ' + Math.round(lower * 100) + '% lower';
         return '<i class="' + cls[i] + '" data-t="' + esc(t) + '">' + (big ? 'W' + w0 + ' · ' + pct(c) : '') + '</i>'; }).join('');
-      const bestTxt = 'Your best W' + best + (best > hi ? ' (above this range)' : best < lo ? ' (below this range)' : '');
+      const bestTxt = (best < lo ? '← ' : '') + 'Your best W' + best + (best > hi ? ' →' : '');   // arrow: it lies past that end of the bar
       // range ends sit on the bar row (beside it on wide screens, under its ends on phones); the bar reads out each block
       // on hover, tap, or a slide along it (rrAt)
-      reach += '<div class="rr"><p class="rrd">Estimate based on ' + int(mc.n * q.parts) + ' simulated runs of current build.</p>' +
+      reach += '<div class="rr"><p class="rrd">Your best wave from <b>' + hs + ' hours</b> of play if your build stays the same: up to about <b>' + aboutRuns(sp.runs(hs / 24)) + '</b> with your Playstyle.</p>' + estNote(mc, sp) +
         '<div class="rrbar"><span class="rre lo" title="Lowest wave on the bar">W' + lo + '</span>' +
-        '<div class="strip' + (big ? ' big' : '') + '" data-rr="1" tabindex="0" role="slider" aria-valuemin="1" aria-valuemax="' + nb + '" aria-valuenow="1" aria-valuetext="' + esc(RR_TIP) + '" aria-label="Wave Reach: runs end between W' + lo + ' and W' + hi + ', most between W' + q.p20 + ' and W' + q.p80 + ', typical W' + q.p50 + '. Arrow keys step through the blocks.">' + blocks + '</div>' +
+        '<div class="strip' + (big ? ' big' : '') + '" data-rr="1" tabindex="0" role="slider" aria-valuemin="1" aria-valuemax="' + nb + '" aria-valuenow="1" aria-valuetext="' + esc(RR_TIP) + '" aria-label="Wave Reach: best wave in ' + hs + ' hours between W' + lo + ' and W' + hi + ', most likely between W' + q.p20 + ' and W' + q.p80 + ', typical W' + q.p50 + '. Arrow keys step through the blocks.">' + blocks + '</div>' +
         '<span class="rre hi" title="Highest wave on the bar">W' + hi + '</span>' +
         '<div class="pins">' + pin(q.p50, 0, 'avg', 'Typical W' + q.p50) + pin(Math.min(Math.max(best, lo), hi), 1, 'best', bestTxt) + '</div></div>' +
         '<p class="rrtip">' + RR_TIP + '</p></div>' +
-        '<div class="rrfoot"><div class="rrl"><div class="legend"><span><i class="g"></i>Most likely (middle 60%)</span><span><i class="y"></i>Possible (next 30%)</span><span><i class="r"></i>Rare (about 1 in 25)</span></div>' +
-        '<p class="small dim rrx">Half of runs end below W' + q.p50 + '. About 1 run in 20 ends below W' + q.p5 + ', and 1 in 20 above W' + q.p95 + '. The rarest 1 in 33 at each end are left off.</p>' +
-        '</div>' + runTimeLine(mc, q) + '</div>' + reachDetail(q);
+        '<div class="rrfoot"><div class="rrl"><div class="legend"><span><i class="g"></i>Most likely (middle 60%)</span><span><i class="y"></i>Possible (next 30%)</span><span><i class="r"></i>Rare' + (stretched ? '' : ' (about 1 in 25)') + '</span></div>' +
+        (stretched ? '<p class="small dim rrx">The bar is stretched to reach your best wave.</p>' : '') +
+        '</div><div class="rtcs">' + newBestCard(sp) + runTimeLine(mc) + '</div></div>' + reachDetail(q, sp);
     } else reach += '<p><span class="busy"></span>Simulating runs…</p>';
-    if (mc && S.save.run === 'corrupted' && runMix(mc).p97 > ROUGH_FROM) reach += '<p class="note p500n">Runs past W650 are a ballpark: the developer doesn\'t have enough player data there yet.</p>';
     reach += '</div>';
     main.innerHTML = '<div class="fight">' + you + enemy + reach + stuckCard(mc, 'f3') + '<div class="f4">' + refineryStatCard(rk) + '<div class="f4c">' + trainingStatCard(rk) + giftStatCard() + '</div>' + snowStatCard(rk) + '</div></div>';
     if (APP.rrRestore) APP.rrRestore();   // keep a picked bar block through redraws
+    askDeep(mc);
   }
 
   // ---------- upgrade rows (refinery, gems, snowflakes)
@@ -934,7 +1124,7 @@
     const it = EP.items[id], def = it.def, run = S.save.run, isBuddy = it.kind === 'buddy';
     const max = isBuddy ? def.max : EP.maxRank(def, run), r = EP.rankOf(S.save, id);
     const corrOnly = Array.isArray(def.max) && def.max[0] === 0;
-    const cost = isBuddy ? (r ? null : def.unlock) : (r < max ? EP.itemCost(id, r + 1) : null);
+    const cost = isBuddy ? (r ? null : def.unlock) : (r < max ? EP.itemCost(id, r + 1, S.save.run) : null);
     const cur = EP.currencyOf(id);
     const prev = chainPrev(id), chainLock = !!prev && EP.rankOf(S.save, prev) < 1;
     const lines = isBuddy ? effLines(def, Math.max(1, r), run) : effLines(def, Math.max(r, 0), run);
@@ -999,17 +1189,17 @@
     if (mode === 'min' && gs.highest) return { status: 'conflict' };
     const later = S.save.run === 'normal' && gs.run === 'corrupted';
     if (mode === 'all') {
-      const now = EP.gemsToMaxAll(S.save).bars, all = later ? EP.gemsToMaxAll(Object.assign({}, S.save, { run: 'corrupted' })).bars : now;
+      const now = EP.gemsToMaxAll(S.save).bars, all = later ? EP.gemsToMaxAll(S.save, 'corrupted').bars : now;
       return { status: 'ok', head: 'Buy every gem upgrade', needBars: all, laterBars: all - now, list: [] };
     }
     const f = res('forecast'), g = res('gems'), head = mode === 'custom' ? 'Spend up to ' + int(+S.settings.gemCustom || 0) + ' gems' : 'Spend the minimum for your goal';
     if (!f || !g || !g.result) return { status: 'wait', head };
-    if (mode === 'min' && g.result.gems === null) return { status: 'impossible', head };
+    if (mode === 'min' && g.result.gems === null) return { status: g.result.truncated ? 'cut' : 'impossible', head };
     if (mode === 'min' && g.result.gems === 0) return { status: 'zero', head };
-    const ca = f.result.corruptedAt, target = {}, after = {}, order = [];
-    f.result.gemBuys.forEach(x => { if (!(x.id in target)) order.push(x.id); target[x.id] = Math.max(target[x.id] || 0, x.to); if (ca != null && x.h >= ca) after[x.id] = true; });
+    const ca = f.result.corruptedAt, target = {}, after = {}, order = [];   // after: the first rank bought after corrupting, which can cost more there
+    f.result.gemBuys.forEach(x => { if (!(x.id in target)) order.push(x.id); target[x.id] = Math.max(target[x.id] || 0, x.to); if (ca != null && x.h >= ca) after[x.id] = Math.min(after[x.id] || Infinity, x.to); });
     let needBars = 0, laterBars = 0; const list = [];
-    order.forEach(id => { const r = EP.rankOf(S.save, id), t = Math.max(r, target[id]), c = EP.costRange(EP.items[id].def, r, t); needBars += c; if (after[id]) laterBars += c; if (r < t) list.push({ id, r, t, later: !!after[id] }); });
+    order.forEach(id => { const r = EP.rankOf(S.save, id), t = Math.max(r, target[id]), def = EP.items[id].def, cut = after[id] ? Math.min(t, Math.max(r, after[id] - 1)) : t, c = EP.costRange(def, r, cut, S.save.run) + EP.costRange(def, cut, t, 'corrupted'); needBars += c; if (after[id]) laterBars += c; if (r < t) list.push({ id, r, t, later: !!after[id] }); });
     return { status: 'ok', head, needBars, laterBars, list };
   }
   function gemPlanBox() {
@@ -1017,6 +1207,7 @@
     if (n.status === 'conflict') return '<div class="gplan"><b>No recommendations with this configuration:</b><ul><li>Goal: Highest before event end</li><li>Gems: Minimum for goal</li></ul>' +
       '<p>A gem minimum needs a wave to aim for. Pick a wave goal, or a different gem option.</p><button class="btn" data-act="setFly" style="margin-top:8px">Change settings</button></div>';
     if (n.status === 'wait') return '<div class="gplan"><b>' + n.head + '</b><p><span class="busy"></span>Working out the minimum gems…</p></div>';
+    if (n.status === 'cut') return '<div class="gplan"><b>' + n.head + '</b><p>The gem check took too long to finish.</p></div>';
     if (n.status === 'impossible') return '<div class="gplan"><b>' + n.head + '</b><p>Even every gem upgrade would not reach your goal in time.</p></div>';
     if (n.status === 'zero') return '<div class="gplan"><b>' + n.head + '</b><p>No gems needed for your goal: keep your gems.</p></div>';
     const needGems = n.needBars * per, more = Math.max(0, needGems - held);
@@ -1100,7 +1291,7 @@
     ids.forEach(id => { const it = EP.items[id]; if (!it || skip.has(id)) return; const mx = EP.itemMax(S.save, id); if (!mx) return;
       const r = Math.min(EP.rankOf(S.save, id), mx); let spent = 0, left = 0;
       if (it.kind === 'buddy') { if (r) spent = it.def.unlock; else left = it.def.unlock; }
-      else { for (let k = 1; k <= r; k++) spent += EP.itemCost(id, k); for (let k = r + 1; k <= mx; k++) left += EP.itemCost(id, k); }
+      else { for (let k = 1; k <= r; k++) spent += EP.itemCost(id, k); for (let k = r + 1; k <= mx; k++) left += EP.itemCost(id, k, S.save.run); }   // spent: at the normal run's price, as nobody can tell which run a rank was bought in
       o.n += r; o.max += mx; o.cost += spent; o.toMax += left; o.items.push(left); });
     return o;
   }
@@ -1171,31 +1362,60 @@
       secLab('Progress') + progTiles(o, maxedBy(o, budgetTo('coins')), c => c) + '</div>';
   }
 
-  // When you corrupted (for the gift count's event speed): the Corrupt button's time, else the first corrupted best wave logged
-  function corruptedAt(w) {
-    if (S.save.run !== 'corrupted') return null;
-    const t = S.ui.corruptedAt || (((S.log || {}).best || []).find(e => e[1] === 'c') || [])[0];
-    return t && t >= w.start ? t : null;
+  // The next gift, from the last GIFT_KEEP gifts the player saw appear (S.ui.gifts.log: [time, 'n' or 'c' run], oldest first).
+  // The run doesn't matter: the timer keeps real time in both, and corrupting leaves it where it
+  // is, so gifts from the normal run still count afterwards. A tap is never before the gift, so
+  // an earlier gift that points to a sooner time means the last tap was late, or short breaks (under 3 minutes, not counted by
+  // the game) held the timer up since: both are possible, so the estimate runs from that sooner time to the last tap's.
+  const GIFT_KEEP = 3, GIFT_OFF = 0.5;   // GIFT_OFF: hours; gifts further apart than this from the rhythm say nothing (game closed past the offline limit)
+  function giftTime() {
+    const now = Date.now();
+    return { now, list: (gifts().log || []).filter(x => x[0] <= now), I: GIFT_H * 3600e3 };
   }
-  // Gift clock: hours since the event start, with time after corrupting counted at event speed. A gift spawns at every
-  // GIFT_H on this clock. Returns the clock now, and the real time of the next spawn.
-  function giftClock(w, now, speed, tc) {
-    const hn = ((tc || now) - w.start) / 3600e3, hc = tc ? (now - tc) / 3600e3 : 0, clock = hn + hc * speed;
-    const nextAt = (Math.floor(clock / GIFT_H) + 1) * GIFT_H, rate = tc ? speed : 1;   // clock hours per real hour from now on
-    const real = h => tc && h > hn ? tc + (h - hn) / speed * 3600e3 : w.start + h * 3600e3;   // real time a clock reading is reached
-    return { clock, spawned: Math.floor(clock / GIFT_H), next: now + (nextAt - clock) / rate * 3600e3, prev: real(nextAt - GIFT_H) };
+  function giftEst() {
+    const o = giftTime(), n = o.list.length; if (!n) return null;
+    const last = o.list[n - 1][0]; let low = 0;
+    for (const x of o.list.slice(0, -1)) { const k = Math.round((last - x[0]) / o.I), d = x[0] + k * o.I - last; if (k > 0 && Math.abs(d) <= GIFT_OFF * 3600e3) low = Math.min(low, d); }
+    const hi = last + (Math.floor((o.now - last) / o.I) + 1) * o.I;
+    return { from: hi + low, to: hi, n };
   }
+  const giftAt = t => esc(new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+  function giftNext() {
+    const x = giftEst(), w = EP.eventWindow(Date.now()), now = Date.now(), h = t => fmtH((t - now) / 3600e3);
+    if (!x) return '<b>—</b><span>next gift: not known yet</span>';
+    if (x.from > w.end) return '<b>—</b><span>no more gifts before the event ends</span>';
+    if (x.to - x.from < 3 * 60e3) return '<b>~' + h(x.to) + '</b><span>next gift, about ' + giftAt(x.to) + '</span>';
+    return x.from <= now ? '<b>Any time now</b><span>next gift, by about ' + giftAt(x.to) + '</span>' : '<b>' + h(x.from) + ' to ' + h(x.to) + '</b><span>next gift, about ' + giftAt(x.from) + ' to ' + giftAt(x.to) + '</span>';
+  }
+  // Last gifts seen, newest first, with the day when it wasn't today
+  function giftSeenLine() {
+    const l = (gifts().log || []).slice().reverse(); if (!l.length) return '';
+    const day = t => { const d = new Date(t); return d.toDateString() === new Date().toDateString() ? '' : esc(d.toLocaleDateString(undefined, { weekday: 'short' })) + ' '; };
+    return '<p class="small gfl"><span class="mute">' + (l.length > 1 ? 'Last ' + l.length + ' gifts seen' : 'Last gift seen') + ':</span> ' + l.map(x => '<b>' + day(x[0]) + giftAt(x[0]) + '</b>').join(', ') + '</p>';
+  }
+  function giftTap() {
+    const g = gifts(), o = giftTime(), n = o.list.length, l = g.log || (g.log = []);
+    if (n && o.now - o.list[n - 1][0] < o.I / 2) l.pop();   // two gifts can't come this close: the new tap replaces the last one
+    l.push([o.now, S.save.run === 'corrupted' ? 'c' : 'n']); g.log = l.slice(-GIFT_KEEP);
+  }
+  // Gift times go into the export code (Settings) and come back with it, for this event only
+  APP.giftsForCode = () => { const g = gifts(); return g.log && g.log.length ? { gifts: { seen: g.log } } : {}; };
+  APP.restoreGifts = o => {
+    const w = EP.eventWindow(Date.now()), ok = t => Number.isFinite(t) && w && t >= w.start && t <= Date.now();
+    const l = o.gifts && Array.isArray(o.gifts.seen) ? o.gifts.seen.filter(x => Array.isArray(x) && ok(x[0]) && (x[1] === 'n' || x[1] === 'c')).map(x => [x[0], x[1]]).sort((a, b) => a[0] - b[0]).slice(-GIFT_KEEP) : [];
+    if (!l.length) return;   // a code without gift times leaves yours alone
+    gifts().log = l;
+  };
   function giftStatCard() {
     const w = EP.eventWindow(Date.now()), now = Date.now(); if (!w || now < w.start) return '';
-    const g = gifts(), speed = EP.computeStats(S.save).eventSpeed || 1, tc = corruptedAt(w), every = GIFT_H / (tc ? speed : 1);
-    const c = giftClock(w, now, speed, tc), at = t => esc(new Date(t).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
-    const next = c.next <= w.end ? '<b>~' + fmtH((c.next - now) / 3600e3) + '</b><span>next gift, about ' + at(c.next) + '</span>' : '<b>—</b><span>no more gifts before the event ends</span>';
+    const g = gifts(), on = !!giftTime().list.length;
     return '<div class="panel sc-gf"><h2>Gifts' + hlp('gifts') + '</h2><div class="kv">' +
-      '<div>' + next + '</div>' +
-      '<div><b>' + int(g.n) + '</b><span>claimed' + (g.first ? ' since ' + esc(new Date(g.first).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })) : ' (logged in Check in)') + '</span></div>' +
-      '<div><b>' + int(c.spawned) + '</b><span>spawned so far this event' + (c.spawned ? ', last about ' + at(c.prev) : '') + '</span></div></div>' +
-      '<p class="note">Gifts spawn on a fixed timer from the event start, every ' + (every !== GIFT_H ? fmtH(every) + ' (2 h at ' + speed + 'x event speed)' : '2 h') + ', whether or not you claimed the last one. ' +
-      (S.save.run === 'corrupted' && !tc ? 'Times assume normal speed, since the planner doesn\'t know when you corrupted.' : '') + '</p></div>';
+      '<div id="gf-next">' + giftNext() + '</div>' +
+      '<div><b>' + fmtH(GIFT_H) + '</b><span>between gifts</span></div>' +
+      '<div><b>' + int(g.n) + '</b><span>claimed' + (g.first ? ' since ' + esc(new Date(g.first).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })) : ' (logged in Check in)') + '</span></div></div>' +
+      '<div class="cfb"><button class="btn' + (on ? ' sec2' : '') + '" data-act="giftSeen">A gift just appeared</button>' + (on ? '<button class="btn sec2" data-act="giftClear">Clear gift times</button>' : '') + '</div>' + giftSeenLine() +
+      '<p class="note">' + (on ? 'Tap the button each time you see a gift appear: the estimate uses the last ' + GIFT_KEEP + '. Claim each gift before the next is due, as only one can wait. Closed the game for more than ' + (S.settings.founder ? 24 : 12) + ' h at once? Clear the gift times and start again.' :
+        'Tap the button when you see a gift appear, to start a countdown to the next one. A gift that was already waiting doesn\'t count.') + '</p></div>';
   }
   function snowStatCard(rk) {
     if (!rk) return busyCard('sc-sn', 'Snowflakes');
@@ -1242,7 +1462,7 @@
         const sec = EP.smeltSeconds(st, t.id), queues = Math.ceil(make / d.refining.queueMax);
         const tile = (label, big, small) => '<div class="tl"><span>' + label + '</span><b>' + big + '</b><small>' + small + '</small></div>';
         const tiles = '<div class="tls">' + tile('Craft', int(make) + ' bars', 'uses ' + int(make * t.oresPerBar) + ' ' + unit) +
-          tile('Takes', fmtH(make * sec / 3600), (queues > 1 ? queues + ' queues of ' + d.refining.queueMax : '1 queue') + ' · ' + (+sec.toFixed(1)) + ' s each') + '</div>';
+          tile('Takes', fmtH(make * sec / 3600), (queues > 1 ? queues + ' queues of ' + d.refining.queueMax : '1 queue') + ' · ' + (+sec.toFixed(1)) + ' s each' + (st.eventSpeed !== 1 ? ' (timer shows ' + (+EP.smeltTimer(st, t.id).toFixed(1)) + ' s)' : '')) + '</div>';
         const buy = '<div class="bl"><span class="blh">Then buy, in this order</span>' + buys.map((x, i) => '<div class="br"><span class="bn">' + (i + 1) + '</span><span class="bt">' + esc(x.name) + '</span><span class="bk">rank ' + x.rank + '</span><span class="bc">' + int(x.cost) + '</span></div>').join('') + '</div>';
         return '<div class="cblk"><div class="cbh"><i>' + APP.curIcon(cur) + '</i><b>' + esc(t.bar) + ' bars</b><span>' + int(held) + ' held · ' + unit + ' for ' + int(canMake) + '</span></div>' + tiles + buy + '</div>';
       }).join('');
@@ -1304,7 +1524,7 @@
   function treeSheet(id) {
     const n = EP.items[id].def, run = S.save.run, r = EP.rankOf(S.save, id), max = EP.maxRank(n, run), tr = EP.data.training;
     const now = effLines(n, r, run).join(', '), nxt = r < max ? effLines(n, r + 1, run).join(', ') : null;
-    const cost = r < max ? EP.itemCost(id, r + 1) : null;
+    const cost = r < max ? EP.itemCost(id, r + 1, S.save.run) : null;
     const req = n.req ? 'Needs ' + n.req.any.map(o => EP.items[o].def.name).join(' or ') + ' level ' + n.req.lv : 'No requirement';
     const grp = tr.choiceGroups.find(g => g.includes(id));
     const isBad = EP.treeInvalid(S.save).includes(id);
@@ -1441,7 +1661,8 @@
     return '<div class="panel"><h2>Appearance</h2><div class="form">' +
       '<label for="a-theme">Theme<select id="a-theme" data-look="theme">' + opt('event', L.theme, 'Event theme (default)') + opt('light', L.theme, 'Light mode') + opt('dark', L.theme, 'Dark mode') + '</select></label>' +
       '<label for="a-numFmt"><span>Number format' + hlp('numFmt') + '</span><select id="a-numFmt" data-look="numFmt">' + opt('standard', L.numFmt || 'standard', 'Standard (123m, 1.23b)') + opt('scientific', L.numFmt, 'Scientific (1.23e8, 1.23e9)') + opt('engineering', L.numFmt, 'Engineering (123e6, 1.23e9)') + '</select></label>' +
-      '<label for="a-rdet"><span>Wave Reach details' + hlp('reachDetail') + '</span><select id="a-rdet" data-s="reachDetail">' + opt('0', S.settings.reachDetail ? '1' : '0', 'Simple') + opt('1', S.settings.reachDetail ? '1' : '0', 'Detailed: spread and reward odds') + '</select></label></div>' +
+      '<label for="a-rdet"><span>Wave Reach details' + hlp('reachDetail') + '</span><select id="a-rdet" data-s="reachDetail">' + opt('0', S.settings.reachDetail ? '1' : '0', 'Simple') + opt('1', S.settings.reachDetail ? '1' : '0', 'Detailed: other time spans and reward odds') + '</select></label>' +
+      '<label for="a-rspan"><span>Wave Reach time span' + hlp('reach') + '</span><select id="a-rspan" data-s="reachSpan">' + REACH_H.map(h => opt(String(h), String(reachH()), h + 'h' + (h === 24 ? ' (default)' : ''))).join('') + '</select></label></div>' +
       '<p class="note">Event theme matches the game: snow before corrupting, purple after.</p>' +
       '<p class="note">Number format: match Notation under Numbers in the game\'s settings. You can type numbers in any format.</p></div>' +
       '<div class="panel"><h2>Accessibility</h2><div class="form">' +
@@ -1479,7 +1700,7 @@
       gemSelect('s-gem') + (st.gems === 'custom' ? '<label for="s-gemc">Max gems to spend<input id="s-gemc" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next" data-num="1" min="0" step="15" data-s="gemCustom" value="' + int(+st.gemCustom || 0) + '"></label>' : '') +
       '<label for="s-order"><span>Snowflake plan' + hlp('snowPlan') + '</span>' + snowSelect('s-order') + '</label>' +
       sel('s-buy', 'buyAny', 'Buy buttons', 'buyAny', [['0', 'When I can likely afford it'], ['1', 'On every upgrade']], st.buyAny === true ? '1' : '0') +
-      sel('s-fight', 'oldFight', 'Fight rules', 'fightRules', [['0', 'Current (recommended)'], ['1', 'Old (before 2.5.0)']], st.oldFight ? '1' : '0') +
+      sel('s-fight', 'oldFight', 'Fight rules', 'fightRules', [['0', 'Current (recommended)'], ['1', 'Old (2.6.0)']], st.oldFight ? '1' : '0') +
       sub('Rewards') + revealFields('s') + '</div></div>';
     const build = '<div class="panel o4"><h2>Import/Export Build</h2><p class="small" style="margin-top:0">Your build stays in this browser. To move it, copy the code here and import it on the other device.</p>' +
       '<textarea id="code" aria-label="Share code" readonly autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false">' + esc(APP.exportCode(S)) + '</textarea><div class="act" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" data-act="copy">Copy code</button></div>' +
@@ -1496,11 +1717,11 @@
   const LIVE_WARN_AT = 16, LIVE_WARN = 'With the game open this long, the forecast also assumes you check in and buy upgrades around the clock, overnight too. If you sleep, expect progress to be a little slower.';
   const liveWarn = () => '';   // retired: the forecast now models the longest time away (Your typical day)   // its own full-width row, so the boxes beside it keep their size
   // ---------- guide: a short plain-language overview. The ? buttons around the planner open it at one topic.
-  const hlp = id => S.setupDone ? '<button class="hlp" data-act="guide" data-id="' + id + '" aria-label="What is this? Open the guide" title="What is this?">?</button>' : '';
+  const hlp = id => '<button class="hlp" data-act="guide" data-id="' + id + '" aria-label="What is this? Open the guide" title="What is this?">?</button>';
   // Help inside a flyout (Check in, corrupt, snowflake settings, tree node): the guide topic opens under the box it
   // belongs to, so nothing typed is lost. Tapping the same ? again, or Got it, closes it.
   const CK_SHORT = {
-    gifts: '<p>Gifts appear in place of an event ore and have to be tapped. Type how many you\'ve claimed since your last check-in, to keep count. They spawn on a fixed timer, so the next one doesn\'t depend on when you claimed.</p>'
+    gifts: '<p>Gifts appear in place of an event ore and have to be tapped. Type how many you\'ve claimed since your last check-in, to keep count. Only one gift can wait at a time, so claim it before the next is due.</p>'
   };
   const CK_MORE = { gifts: 'More in the Guide (Help tab), or tap ? on the Gifts card on the Stats tab.' };
   function flyHelp(b, id) {
@@ -1519,20 +1740,21 @@
     ['Getting started', [
       ['start', 'Getting started', '<p>The planner tells you what to buy next and roughly when you\'ll reach your goal.</p><ol class="list"><li>Enter your ranks once, with the setup or on each tab.</li><li>Each time you play, tap <b>Check in</b> to update your best wave and resources.</li><li>Buy what <b>Upgrade Priority</b> lists, in order, and tap <b>Buy</b> here too.</li></ol>'],
       ['checkIn', 'Check in', '<p>After time away, tap <b>Check in</b> and type your best wave and what you hold <b>now</b>, as shown at the top of the game.</p><ul class="list"><li>It\'s at the top of Plan, Refinery, Training, Snowflakes and Boons. It turns <b>gold</b> once your check-in interval (Settings) has passed, and <b>red</b> once you\'ve been away longer than the offline limit (12 h, or 24 h for Founders), when offline progress stops.</li><li>The plan updates once, when you press <b>Done</b>.</li><li>A higher best wave earns boon picks: add them on the Boons tab first (or let the planner place them), and the forecast waits until they\'re in.</li></ul><p>On a phone it\'s three short steps: best wave, coins and snowflakes (and gifts); then ores; then bars. Gems only appear while you still have gem upgrades to buy and the plan is spending gems.</p><p>Upgrades you bought in game: tap Buy on the Plan tab, or set their levels on each tab.</p>'],
-      ['priority', 'Upgrade Priority', '<p>Your next ten buys, best first, on the Refinery, Training and Snowflakes tabs (the Plan tab shows the first three of each).</p><ul class="list"><li>Buy one in game, then tap <b>Buy</b> here so it leaves the list.</li><li>The list doesn\'t reshuffle as you buy, so you can keep working down it. Once all ten are gone, the next ten are planned.</li><li>If an upgrade needs an earlier one first, that one is listed with it.</li></ul><p>Lists are worked out again when you change a setting, your goal or your best wave, when you press Done after a check-in (never while you type), and when you move to another upgrade tab after buying. <b>Refresh order</b> does it straight away for one tab.</p>'],
+      ['priority', 'Upgrade Priority', '<p>Your next ten buys, best first, on the Refinery, Training and Snowflakes tabs (the Plan tab shows the first three of each).</p><ul class="list"><li>Buy one in game, then tap <b>Buy</b> here so it leaves the list.</li><li>The list doesn\'t reshuffle as you buy, so you can keep working down it. Once all ten are gone, the next ten are planned.</li><li>If an upgrade needs an earlier one first, that one is listed with it.</li></ul><p>Lists are worked out again when you change a setting, your goal or your best wave, when you press Done after a check-in (never while you type), and when you move to another upgrade tab after buying. <b>Refresh order</b> does it straight away for one tab.</p><p>The bar under the tabs says if your plan is up to date. After you buy something it shows <b>Update plan</b>, which plans again and updates every list. A plan of 15 hours or older gets a warning: tap <b>Re-run plan</b> before you buy more, as forecasts drift off after that long. On the Plan tab, a list made before you bought from another one says so, with its own <b>Update</b>.</p>'],
       ['buyAny', 'Buy buttons', '<p>When you buy an upgrade in game, tap its <b>Buy</b> button here too. It raises the level here and takes the cost off what you hold (never below zero), so you don\'t have to retype your resources.</p><ul class="list"><li><b>Buy</b> shows on upgrades you can afford, going down the list in order: each row counts what the rows above it would cost. The first row you can\'t cover shows <b>Save for</b> with the time left, and the rows after it say <b>Then</b>.</li><li>Rows marked <b>Likely ready</b> are ones your income since your last check-in should have paid for.</li><li>You can buy any row that has the button, not only the first, for example a different bar type. The rest of the list is worked out again from what\'s left.</li></ul><p>Only the next level of an upgrade can be bought. To show the button on every upgrade whatever the planner thinks you hold, pick <b>On every upgrade</b> in Settings → Playstyle → Buy buttons.</p>'],
       ['privacy', 'Privacy', '<p>Your build, resources and settings are saved <b>only in this browser</b> on this device. There\'s no account and no sign-in.</p><ul class="list"><li><b>Nothing is sent</b> unless you press the send button on the Feedback tab. That sends your build code and any details you add, with no name, account, email, device or location.</li><li>Clearing your browser\'s site data erases your build. To back it up or move it to another device, use <b>Import/Export Build</b> in Settings.</li><li>Like any website, the page host (GitHub Pages) and the font service (Google Fonts) receive standard web request information such as your IP address. They don\'t receive any of your planner data.</li></ul>']]],
     ['Plan tab', [
-      ['goal', 'Event goal', '<p>What you\'re aiming for. Every suggestion is chosen to get you there sooner.</p><ul class="list"><li><b>Wave 100</b> in the normal run.</li><li><b>Wave 500</b> in the corrupted run.</li><li><b>Highest wave</b> before the event ends: most reliable up to about Wave 650, a ballpark past that.</li></ul>'],
-      ['forecast', 'Forecast', '<p>When you\'ll likely reach your goal if you follow the plan and play as your Playstyle settings say.</p><ul class="list"><li>It\'s an estimate: keep checking in and it stays close.</li><li>Built to get you every reward up to <b>Wave 500</b>. Past about <b>Wave 650</b> there isn\'t enough player data yet, so those numbers are a ballpark, marked with ~.</li></ul>'],
-      ['corrupt', 'Corruption', '<p>At Wave 100 in the normal run you can corrupt. The normal run has no rewards past Wave 100, so corrupt soon after. Your goal becomes Wave 500.</p><ul class="list"><li><b>Resets</b>: refinery, training tree, boons, snowflake upgrades (except Auto Catch), pets, coins, snowflakes and bars.</li><li><b>Kept</b>: gems, gem bars and gem upgrades.</li><li><b>Before you corrupt</b>: <b>Corrupt my run</b> asks for your snowflakes and shows how many Auto Catch ranks to buy first, since Auto Catch is kept.</li></ul><p>The corrupted run is harder, but the event runs 1.3x faster and gives more boon picks. It adds a new bar (Holly, from Wave 51), two training rows and Blizzard, and Coal Sprite becomes worth buying.</p><p>After buying the Auto Catch ranks in game, tap I bought them and the planner updates your rank.</p>']], 'plan'],
+      ['goal', 'Event goal', '<p>What you\'re aiming for. Every suggestion is chosen to get you there sooner.</p><ul class="list"><li><b>Wave 100</b> in the normal run.</li><li><b>Wave 500</b> in the corrupted run.</li><li><b>Highest wave</b> before the event ends.</li><li>If Wave 100 or 500 looks out of reach before the event ends, the planner asks if you want to aim for the highest wave instead. That\'s highly recommended, but it\'s your choice.</li></ul>'],
+      ['forecast', 'Forecast', '<p>When you\'ll likely reach your goal if you follow the plan and play as your Playstyle settings say.</p><ul class="list"><li>Luck is counted: by the time shown, most players with your build would have made it. You can get there sooner with a lucky run.</li><li>It\'s an estimate: keep checking in and it stays close.</li><li>Built to get you every reward up to <b>Wave 500</b>, and it works past that too.</li></ul>'],
+      ['corrupt', 'Corruption', '<p>At Wave 100 in the normal run you can corrupt. The normal run has no rewards past Wave 100, so corrupt soon after. Your goal becomes Wave 500.</p><ul class="list"><li><b>Resets</b>: refinery, training tree, boons, snowflake upgrades (except Auto Catch), pets, coins, snowflakes and bars.</li><li><b>Kept</b>: gems, gem bars and gem upgrades.</li><li><b>Before you corrupt</b>: <b>Corrupt my run</b> asks for your snowflakes and shows how many Auto Catch ranks to buy first, since Auto Catch is kept.</li></ul><p>The corrupted run is harder, but the event runs 1.3x faster and gives more boon picks. It adds a new bar (Holly, from Wave 51) and two training rows, and Coal Sprite becomes worth buying.</p><p>After buying the Auto Catch ranks in game, tap I bought them and the planner updates your rank.</p>']], 'plan'],
     ['Stats tab', [
-      ['reach', 'Min/Max Wave Reach', '<p>The planner plays your build many times, because enemy rolls, crits and dodges change every run.</p><ul class="list"><li><b>Typical</b>: half of runs end below it. The line under the bar gives the waves 1 run in 20 ends below and above.</li><li><b>Green</b> is the middle 60% of runs, <b>yellow</b> the next 30%, <b>red</b> the rare ends. The rarest 1 run in 33 at each end is left off the bar.</li><li><b>Live</b> runs (game open) usually go a little further than <b>offline</b> runs (game closed).</li><li>Your best wave usually sits near or above High: it comes from your luckiest run.</li><li>Hover, tap or slide along the bar to see how often runs end in each block. The numbers at its ends are the lowest and highest waves it shows.</li><li><b>Stuck?</b> The card below checks your last few runs against this spread.</li></ul><p class="small dim">More figures: Settings → Appearance → Wave Reach details.</p>'],
-      ['reachDetail', 'Wave Reach details', '<p>Extra figures under Min/Max Wave Reach, turned on in Settings → Appearance → Wave Reach details.</p><ul class="list"><li><b>Standard deviation</b>: how far a run usually lands from the average. About two runs in three end within this many waves of it.</li><li><b>Interquartile range</b>: the middle half of runs. A quarter end below it and a quarter above.</li><li><b>Next reward</b>: the chance that one run reaches your next reward wave, from the same simulated runs.</li></ul>'],
-      ['stuck', 'Stuck? Check your last runs', '<p>Two runs with the same build can end far apart: which enemies spawn, crits and dodges all change. A few bad runs in a row happen to everyone.</p><ul class="list"><li>Type the waves your last few runs ended at (3 or more), separated by commas, and tap <b>Check</b>.</li><li>The planner compares them with thousands of simulated runs of your build (the same ones as Min/Max Wave Reach) and tells you if it\'s normal luck, an unlucky streak, or lower than luck explains.</li><li>Only enter runs from your current build. When your stats change, the runs are cleared.</li><li>Your runs (waves only) are included in your build code, so submitting the code on the Feedback tab shares them with the developer.</li></ul>'],
-      ['runTime', 'Average live run', '<p>How long a live run lasts from W1 until it ends, at your event speed, including walking between enemies.</p><p>It matched recorded runs within about 5% up to W405. Past W450 it\'s marked rough: the developer has no recordings there yet.</p>'],
+      ['reach', 'Min/Max Wave Reach', '<p>The best wave you can expect from 24 hours of play if your build stays the same. The planner plays your build thousands of times, then strings those runs into thousands of different 24-hour stretches with the hours from your Playstyle settings, and keeps the best wave of each.</p><ul class="list"><li><b>24h, 48h or 72h</b>: pick what the bar shows in Settings → Appearance → Wave Reach time span. More time means more runs, so a higher best.</li><li><b>Typical</b>: half of the stretches end with a lower best, half with a higher one.</li><li><b>Green</b> is the middle 60%, <b>yellow</b> the next 30%, <b>red</b> the rare ends. The rarest 1 in 33 at each end is left off the bar, unless your best wave is out there: then the bar stretches to reach it.</li><li>An arrow at <b>Your best</b> means it lies past that end of the bar.</li><li><b>A single run</b> usually ends lower: your best is the top of many runs. </li><li>Every upgrade you buy moves the range up. The Forecast counts those, this card doesn\'t.</li><li>Hover, tap or slide along the bar to see how likely each wave is.</li><li><b>Quick, then full estimate</b>: the bar first shows a quick estimate from fewer runs. Many more are simulated in the background, with the progress shown, and the bar updates by itself when they\'re done.</li><li><b>Stuck?</b> The card below checks your last few runs against single runs of your build.</li></ul><p class="small dim">More figures: Settings → Appearance → Wave Reach details.</p>'],
+      ['newBest', 'New Best %', '<p>Your chance of beating your best wave in the next 12 or 24 hours of play, if your build stays the same and you play as your Playstyle settings say.</p><p>Upgrades you buy raise it. A low chance means you need a stronger build more than you need luck.</p>'],
+      ['reachDetail', 'Wave Reach details', '<p>Extra figures under Min/Max Wave Reach, turned on in Settings → Appearance → Wave Reach details. All of them are for an unchanged build.</p><ul class="list"><li><b>Best wave in 24h, 48h or 72h</b>: the same estimate as the bar for the two time spans it isn\'t showing. <b>Typical</b> is the middle, <b>Most likely</b> the middle 60%. Only 1 in 33 ends below <b>Min</b> or above <b>Max</b>.</li><li><b>Standard deviation</b>: how far your best in the bar\'s time span usually lands from the average.</li><li><b>Interquartile range</b>: the middle half of those bests. A quarter end below it and a quarter above.</li><li><b>Next reward</b>: the chance that you reach your next reward wave within the bar\'s time span.</li></ul>'],
+      ['stuck', 'Stuck? Check your last runs', '<p>Two runs with the same build can end far apart: which enemies spawn, crits and dodges all change. A few bad runs in a row happen to everyone.</p><ul class="list"><li>Type the waves your last few runs ended at (3 or more), separated by commas, and tap <b>Check</b>.</li><li>The planner compares them with thousands of simulated runs of your build (the runs behind Min/Max Wave Reach) and tells you if it\'s normal luck, an unlucky streak, or lower than luck explains.</li><li>Only enter runs from your current build. When your stats change, the runs are cleared.</li><li>Your runs (waves only) are included in your build code, so submitting the code on the Feedback tab shares them with the developer.</li></ul>'],
+      ['runTime', 'Average live run', '<p>How long a live run lasts from W1 until it ends, at your event speed, including walking between enemies.</p><p>It matched runs recorded by players within about 5%.</p>'],
       ['statCards', 'Refinery, Training and Snowflakes cards', '<p>Each card has the same layout: <b>income</b> at the top, a sub-card per upgrade group (Refinery and Snowflakes) with a bar for levels bought, then a <b>Progress</b> sub-card (Overall) for the whole card, in the same layout on all three.</p><ul class="list"><li><b>Levels bought</b>: out of the most you can have this run (78/120).</li><li><b>Spent</b>: what the levels you own cost.</li><li><b>To max</b>: what the rest would cost (✓ when maxed).</li><li><b>Maxed by event end</b>: how many upgrades will be maxed by event end at today\'s income, whatever your goal.</li></ul><p>Refinery has a sub-card per bar type with its bars per hour (<i>manual</i> while you still smelt it by hand). Its bar types use different currencies, so its Progress sub-card shows levels and maxed by event end, plus gems spent on gem upgrades next to the gems your event rewards have given you so far. Gem upgrades are shown in gems (15 per gem bar), and maxed by event end counts only the gems and gem bars you hold.</p><p>Snowflakes also shows how many flakes fall per hour, the golden and rainbow chances, and what an average caught flake is worth.</p><p>"Maxed by event end" assumes today\'s income until the event ends and finishes the cheapest upgrades first. Income grows as you buy, so it errs low. In the normal run it still counts to the event end, though corrupting resets the refinery, training tree and snowflake upgrades (except Auto Catch).</p>'],
-      ['gifts', 'Gifts', '<p>Gifts appear in place of an event ore and have to be tapped. They spawn on a <b>fixed timer</b> from the event start: the first after 2 hours, then every 2 hours, whether or not you claimed the last one. After you corrupt, the timer runs at event speed (1.3x, about every 1h 32m). Offline time counts too.</p><ul class="list"><li>The <b>Gifts</b> card on the Stats tab shows when the next one spawns and how many have spawned this event.</li><li>Log gifts you claim in <b>Check in</b> to keep count.</li></ul><p>The game shows no timer, so the planner works it out from the event start (and when you corrupted, if it knows). This timing is based on what players have seen so far and may still change. The count starts again each event.</p>']], 'fight'],
+      ['gifts', 'Gifts', '<p>Gifts appear in place of an event ore and have to be tapped. One comes <b>every 2 hours</b>, in the normal and the corrupted run. The timer keeps going while the game is closed, up to your offline limit (12 h, or 24 h for Founders).</p><ul class="list"><li><b>Only one gift can wait.</b> If the next one comes due before you claim it, you lose that one, so claim them as you go.</li><li>Every player has their own timer and the game doesn\'t show it. On the <b>Gifts</b> card (Stats tab), tap <b>A gift just appeared</b> each time you see one appear. The planner keeps the last 3 times and works out when the next one could come. If they don\'t line up exactly, it shows a range.</li><li>Don\'t tap it for a gift that was already waiting when you opened the game: there\'s no telling when that one appeared. If you notice a gift a few minutes late, the next one can come that much sooner than shown.</li><li><b>Short breaks delay gifts.</b> If you close the game for less than 3 minutes, it picks up where it left off and that time isn\'t counted. The next gift comes that much later, so many short breaks can put the estimate off. Longer breaks count as offline time. Tap the button at the next gift to correct it.</li><li><b>Corrupting</b> doesn\'t change the timer, so your gift times still count afterwards. Before game version 2.2.64, corrupted runs got a gift about every 1h 32m. If that\'s what you see, update the game.</li><li>If the game was closed for longer than your offline limit, the timer stopped for part of that time. Tap <b>Clear gift times</b> and start again at the next gift.</li><li>Log gifts you claim in <b>Check in</b> to keep count.</li></ul><p>The gift times are saved in your export code (Settings). The count and the times start again each event.</p>']], 'fight'],
     ['Refinery tab', [
       ['smelt', 'Refinery and smelting', '<p>Ore is smelted into bars, and bars buy refinery upgrades. Each bar comes from its own ore; new ores appear as your best wave goes up.</p><ul class="list"><li>Until a bar has its auto refining upgrade, you queue it by hand and the queue holds 20, so check in often.</li></ul>'],
       ['craft', 'Craft and buy', '<p>The bars you can make from the ore you hold now, and what to buy with them. Only shown when there\'s something to craft.</p><ul class="list"><li>If you own auto gem refining, it says when to switch it off so you don\'t spend gems you won\'t need.</li></ul>']], 'refinery'],
@@ -1540,8 +1762,8 @@
       ['tree', 'Training tree', '<p>Tap a node to set its level. Rows open as your best wave reaches the number shown; the last two rows are corrupted-run only.</p><ul class="list"><li><b>#1, #2…</b>: what to buy now with your coins, in order. <b>for #1</b>: a level that has to come first. <b>Save</b>: the next node worth saving for.</li><li><b>Choice rows</b>: buying one locks the other for the rest of the run (shown with a lock). In the corrupted run the planner picks <b>Executioner</b> over Berserker: attack speed caps at 0.4 s, and your other speed upgrades get there without Berserker.</li></ul><p>From row 3 down, a node needs 5 levels in a connected node above it (Prospector and Keen Eye need only 3). The choice nodes in row 6 need 10, and the row below a choice only needs the choice itself. Entered the wrong choice? Add a level to the other and the lock moves.</p>']], 'training'],
     ['Snowflakes tab', [
       ['snowPrio', 'Snowflake Upgrade Priority', '<p>Your next ten snowflake buys, ranked by how much sooner each gets you to your goal for its cost.</p><ul class="list"><li><b>Event upgrades</b> (Attack, Max Health, Crit Damage…) are ranked by the waves they add.</li><li><b>Passives</b> (Auto Catch, Snowfall Rate, Golden, Rainbow) are ranked by the extra snowflakes they\'ll earn before the event ends. So they rank high early and drop later, as there\'s less time to earn back their cost.</li><li><b>Not passives first?</b> That\'s your <b>Snowflake plan</b>, at the top of the list. Pick <b>Passives first</b> for the community order.</li></ul><p>Snowball, Blizzard and pets are ranked by what they add, the same way. Passives open in a chain (each needs one rank of the one before), so a rank it needs first is listed with it.</p><p><b>Save for</b> on the top row means it\'s worth saving for even if a cheaper row below is affordable; rows below it say <b>Then</b>. Bought one of those anyway? Tap its Buy button.</p><p>Corrupting resets every snowflake upgrade except Auto Catch, so the list starts again in the corrupted run.</p>'],
-      ['snowPlan', 'Snowflake plan', '<p>How snowflakes are spent. <b>Automatic</b> is recommended.</p><ul class="list"><li><b>Automatic</b>: picks for your goal. Rewards come first, so for Highest before event end it only goes passives first if that finishes at least 15 waves higher. The forecast says which it picked.</li><li><b>Fastest to Wave 500</b>: spends wherever snowflakes help most right now, event upgrades included.</li><li><b>Passives first, skip slow payback</b>: the community order, minus passive ranks that wouldn\'t earn back their cost before the event ends.</li></ul><p>For Wave 100 or Wave 500 goals, Automatic uses the fastest plan. For Highest it forecasts both plans and compares them. Passives first usually finishes up to about 25 waves higher by the end, but can reach Wave 500 up to a day later (more from a fresh start).</p><p>Either way, near the end of the event passives stop paying back in time and snowflakes go to combat upgrades instead.</p>'],
-      ['snowUps', 'Snowflake upgrades', '<ul class="list"><li><b>Snowflake Upgrades</b> (passives): Auto Catch catches flakes for you (+4% a rank, 100% at 25) and is kept when you corrupt. Snowfall Rate makes more fall; Golden and Rainbow make them worth more.</li><li><b>Active</b>: Snowball, and Blizzard in the corrupted run.</li><li><b>Event Upgrades</b>: combat and income boosts; more open in the corrupted run.</li><li><b>Pets</b>: bought once, then they level up on their own.</li></ul>'],
+      ['snowPlan', 'Snowflake plan', '<p>How snowflakes are spent. <b>Automatic</b> is recommended.</p><ul class="list"><li><b>Automatic</b>: picks for your goal. Rewards come first, so for Highest before event end it only goes passives first if that finishes at least 15 waves higher. The forecast says which it picked.</li><li><b>Fastest to Wave 500</b>: spends wherever snowflakes help most right now, event upgrades included.</li><li><b>Passives first, skip slow payback</b>: the community order, minus passive ranks that wouldn\'t earn back their cost before the event ends.</li></ul><p>For Wave 100 or Wave 500 goals, Automatic uses the fastest plan. For Highest it forecasts both plans and compares them. Passives first usually finishes about 5 to 20 waves higher by the end, and can reach Wave 500 up to about half a day later.</p><p>Either way, near the end of the event passives stop paying back in time and snowflakes go to combat upgrades instead.</p>'],
+      ['snowUps', 'Snowflake upgrades', '<ul class="list"><li><b>Snowflake Upgrades</b> (passives): Auto Catch catches flakes for you (+4% a rank, 100% at 25) and is kept when you corrupt. Snowfall Rate makes more fall; Golden and Rainbow make them worth more.</li><li><b>Active</b>: Snowball, then Blizzard. Blizzard costs 2,500 and resets when you corrupt, so in the normal run it\'s only suggested once it would pay for itself within 12 hours.</li><li><b>Event Upgrades</b>: combat and income boosts; more open in the corrupted run.</li><li><b>Pets</b>: bought once, then they level up on their own.</li></ul>'],
       ['pets', 'Pets', '<p>Buy a pet once with snowflakes (Jingle Bug 500, Coal Sprite 3,000), then it levels up on its own to level 20. Enter the level you see in game.</p><ul class="list"><li>Jingle Bug levels as you defeat enemies, Coal Sprite as you mine.</li><li>Coal Sprite can be bought in the normal run, but it isn\'t worth its cost before you corrupt (pets reset when you corrupt), so the planner only suggests it in the corrupted run.</li></ul>'],
       ['catch', 'Catch snowflakes by hand while watching', '<p>Yes if you tap falling snowflakes while you watch. It stops mattering once Auto Catch is maxed (25 ranks, 100%).</p>']], 'snow'],
     ['Boons tab', [
@@ -1552,15 +1774,15 @@
     ['Settings tab', [
       ['day', 'Your typical day', '<p>How your day with the game usually goes. Pick the closest one; it sets three numbers the forecast uses.</p><ul class="list"><li><b>Quick checks, closed overnight</b>: open 2 h a day, check in every 4 h, up to 10 h away.</li><li><b>A few sessions a day</b>: open 6 h, every 3 h, up to 8 h away.</li><li><b>Open most of the day</b>: open 16 h, every 1 h, up to 8 h away.</li><li><b>Always on (idle device)</b>: open all day, every 1 h, up to 8 h without checking in (sleep).</li><li><b>Custom</b>: enter your own numbers.</li></ul>'],
       ['away', 'Longest time away at once', '<p>The longest stretch you usually go without checking in, like sleep or a work day.</p><ul class="list"><li>Refinery queues you fill by hand stop when they run out, and upgrades wait until you\'re back.</li><li>If the game is closed that long, offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders).</li></ul>'],
-      ['live', 'Hours the game is open per day', '<p>How long the game runs each day, watched or not (overnight counts). Runs go further while it\'s open, so this also changes Wave Reach.</p><ul class="list"><li>Catching snowflakes and tapping ore by hand only happen while you watch, so answer those for the time you actually play.</li></ul>'],
+      ['live', 'Hours the game is open per day', '<p>How long the game runs each day, watched or not (overnight counts). Offline runs take longer and usually end a few waves higher, so this also changes Wave Reach a little.</p><ul class="list"><li>Catching snowflakes and tapping ore by hand only happen while you watch, so answer those for the time you actually play.</li></ul>'],
       ['checkin', 'Hours between check-ins', '<p>How often you stop by to smelt, craft and buy. The forecast checks in at this pace all day.</p><ul class="list"><li>Until a bar has auto refining, the smelter holds 20 bars, so long gaps waste ore.</li><li>Offline progress stops after <b>12 h</b> (<b>24 h</b> for Founders), and the forecast counts that.</li><li>Set your longest time away separately (Your typical day → Custom).</li></ul>'],
       ['founder', 'Founder account', '<p>Founder accounts earn offline for up to <b>24 h</b>, others <b>12 h</b>. It only changes the forecast when you\'re away longer than that at once.</p>'],
-      ['gems', 'Gems', '<ul class="list"><li><b>Don\'t spend gems</b>: plan without gem upgrades.</li><li><b>Minimum for goal</b>: only as many gems as it takes to reach your goal in time (needs Wave 100 or Wave 500 as the goal).</li><li><b>All gem upgrades</b>: max every gem upgrade.</li><li><b>Custom</b>: spend up to the number of gems you enter.</li></ul>'],
-      ['fightRules', 'Fight rules', '<p>How fights are worked out for Min/Max Wave Reach, the forecast and Upgrade Priority.</p><ul class="list"><li><b>Current</b> (recommended): fights as recordings show them. The enemy\'s swing lands first when it reaches you and on any tie, even if your hit kills it, and a killing blow can still lifesteal. Your dodge counts for a bit more against enemy swings. Checked against a full recorded run and players\' runs.</li><li><b>Old</b>: the rules used up to 2.4.2. Defence counts for less and runs come out longer. Use it only if Current looks off for your build, and tell the developer on the Feedback tab.</li></ul>'],
+      ['gems', 'Gems', '<ul class="list"><li><b>Don\'t spend gems</b>: plan without gem upgrades.</li><li><b>Minimum for goal</b>: only as many gems as it takes to reach your goal with about half a day to spare (needs Wave 100 or Wave 500 as the goal).</li><li><b>All gem upgrades</b>: max every gem upgrade.</li><li><b>Custom</b>: spend up to the number of gems you enter.</li></ul>'],
+      ['fightRules', 'Fight rules', '<p>How fights are worked out for Min/Max Wave Reach, the forecast and Upgrade Priority.</p><ul class="list"><li><b>Current</b> (recommended): refined further with more builds and player data sent to the developer.</li><li><b>Old (2.6.0)</b>: the fights used up to version 2.6.0. Live runs usually come out longer, offline runs often shorter. Use it only if Current looks off for your build, and tell the developer on the Feedback tab.</li></ul>'],
       ['tap', 'Tap ore nodes while watching', '<p>Yes if you tap ore nodes while you watch. It helps early, when Auto Mine only picks up some nodes, and matters little once Auto Mine is high.</p>'],
       ['numFmt', 'Number format', '<p>Pick the same as <b>Notation</b> under Numbers in the game\'s settings.</p><ul class="list"><li><b>Standard</b>: 123m, 1.23b.</li><li><b>Scientific</b>: 1.23e8, 1.23e9 (from a million up).</li><li><b>Engineering</b>: 123e6, 1.23e9 (powers of 3).</li></ul><p>You can type numbers any way: <b>1500000</b>, <b>1.5m</b>, <b>1.5e6</b> or <b>1.5E+6</b>.</p>']], 'settings'],
     ['Feedback tab', [
-      ['feedback', 'Feedback', '<p>Sends your build code to the developer so the planner\'s estimates can be checked against real builds.</p><ul class="list"><li>Nothing is sent until you press the button, and the table lists everything included: no name, account, email, device or location.</li><li>Open <b>Add extra details</b> to add numbers from the game and a note about problems or ideas.</li></ul>']], 'share'],
+      ['feedback', 'Feedback', '<p>Sends your build code to the developer so the planner\'s estimates can be checked against real builds.</p><ul class="list"><li>Nothing is sent until you press the button, and the table lists everything included: no name, account, email, device or location.</li><li>Open <b>Add extra details</b> to add numbers from the game and a note about problems or ideas.</li><li>No build set up yet? Then it\'s just a box to write in, and only your text is sent.</li></ul>']], 'share'],
     ['Good to know', [
       ['events', 'When events run', () => {
         const now = Date.now(), w = EP.eventWindow(now), nx = w && EP.eventWindow(w.end + 1000);
@@ -1571,14 +1793,14 @@
           row(w && w.start <= now ? 'This event' : 'Next event', w) + (w && w.start <= now ? row('Next event', nx) : '') + '</ul>' +
           '<p class="small dim">Times are shown in your time zone' + (tz ? ' (' + esc(tz.replace(/_/g, ' ')) + ')' : '') + '.</p>';
       }],
-      ['numbers', 'About the numbers', '<p>Costs, values and plans are best-guess estimates from data players have gathered. Treat dates and waves as a guide, not a promise. Something look off? Send your build from the Feedback tab.</p>']]]
+      ['numbers', 'About the numbers', '<p>The estimates are refined with builds and data that players send to the developer. Luck and how you play still decide each run, so treat dates and waves as a guide, not a promise. Something look off? Send your build from the Feedback tab.</p>']]]
   ];
   function renderHelp() {
     const v = HELP_VIEWS.some(h => h[0] === S.ui.helpView) ? S.ui.helpView : 'guide';
     ({ guide: renderGuide, changes: renderChanges, credits: renderCredits })[v]();
     main.insertAdjacentHTML('afterbegin', '<div class="hnav" role="group" aria-label="Help pages">' + HELP_VIEWS.map(([id, t]) =>
       '<button class="btn' + (id === v ? '' : ' sec2') + '" data-act="helpView" data-v="' + id + '" aria-pressed="' + (id === v) + '">' + t + '</button>').join('') + '</div>');
-    if (!S.setupDone) main.insertAdjacentHTML('afterbegin', '<div class="panel peek"><div><b>New to the planner?</b><p class="small">Set it up with your build to see what to buy next and when you\'ll reach your goal.</p></div><button class="btn" data-act="peekEnd">Set up the planner</button></div>');
+    if (!S.setupDone) main.insertAdjacentHTML('afterbegin', '<div class="panel peek"><div><b>New to the planner?</b><p class="small">Set it up with your build to see what to buy next and when you\'ll reach your goal.</p></div><button class="btn" data-act="tab" data-v="setup">Set up the planner</button></div>');
   }
   function renderGuide() {
     const at = S.ui.guideAt || '';
@@ -1610,8 +1832,8 @@
       '<div class="panel"><h2>Idle Obelisk Miner</h2><p>Idle Obelisk Miner is made by <b>Checkbox Entertainment</b>: developed by Alex, with art by Celio. Thank you for the game and for the events this planner is built around.</p>' +
       '<p>The sprites in this planner are taken from the game and belong to Checkbox Entertainment. They are used here with credit, to make the planner match what you see in game.</p>' +
       '<p class="small dim">Event Planner version ' + esc(APP.VERSION || '') + '. This is an unofficial fan-made planner. It is not made, endorsed or supported by Checkbox Entertainment.</p></div>' +
-      '<div class="panel"><h2>About the numbers</h2><p>Every upgrade value, cost and plan here is a best-guess estimate based on data players have gathered since the new event structure started.</p>' +
-      '<p>As the event goes on and new data is found, the planner will be updated to match.</p></div>' +
+      '<div class="panel"><h2>About the numbers</h2><p>The estimates are refined with builds and data that players send to the developer. Dates and waves are never exact, because luck and how you play decide each run.</p>' +
+      '<p>When a game update changes the event, the planner will be updated to match.</p></div>' +
       '<div class="panel"><h2>Sources</h2><p>Some upgrade data comes from the <a href="https://shminer.miraheze.org/" target="_blank" rel="noopener">Idle Obelisk Miner Wiki</a> by its contributors, licensed under <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noopener">CC BY-NC-SA 4.0</a> (<a href="https://shminer.miraheze.org/wiki/Project:Copyrights" target="_blank" rel="noopener">wiki copyright page</a>).</p>' +
       '<p class="small">Changes: values were reformatted into the planner\'s data and checked against players\' own measurements. Data taken from the wiki is shared under the same licence, and the planner is free and non-commercial. The wiki and its contributors do not endorse this planner.</p>' +
       '<p class="small dim">Other numbers come from players\' own measurements and shared builds.</p></div></div>' +
@@ -1801,12 +2023,24 @@
     const v = S.save; if ((v.bestWave || 1) > 1) return false;
     return !['refinement', 'gems', 'tree', 'boons', 'snow', 'buddies'].some(k => Object.values(v[k] || {}).some(r => +r > 0));
   }
+  // No build yet (setup not done, or nothing entered): only a note box. The form gets the note and nothing else.
+  const noteOnly = () => !S.setupDone || blankBuild();
+  function renderNote() {
+    const t = APP.cleanNote((S.ui.report || {}).notes), on = !!shareTarget() && !!repEntry('notes');
+    const msg = shareState === 'sent' ? '<div class="callout ok2" role="status" style="margin-top:10px"><b>Thanks!</b><p>Your feedback was sent.</p></div>'
+      : shareState === 'failed' ? '<div class="callout bad2" role="status" style="margin-top:10px"><b>Couldn\'t send it</b><p>Check your connection and try again, or send it on Discord (see Help → Credits).</p></div>' : '';
+    main.innerHTML = '<div class="setup"><div class="panel"><div class="shh"><h2>Send feedback</h2><span class="shfrog">' + APP.icon('frog') + '</span></div>' +
+      (on ? '<div class="form"><label for="rp-notes" class="rpn">Problem, question or idea<textarea id="rp-notes" data-rep="notes" maxlength="' + APP.NOTE_MAX + '" rows="5" autocapitalize="sentences" autocomplete="off" spellcheck="true">' + esc(t) + '</textarea><span class="small dim" id="rp-count">' + t.length + ' / ' + APP.NOTE_MAX + ' · plain English text: letters, numbers and simple punctuation</span></label></div>' +
+        '<button class="btn" data-act="shareNote"' + (shareState === 'sending' ? ' disabled' : '') + ' style="width:100%;min-height:48px;margin-top:14px">' + (shareState === 'sending' ? '<span class="busy"></span>Sending…' : 'Send feedback') + '</button>' + msg +
+        '<p class="small dim" style="margin:12px 0 0">Only what you write here is sent.</p>'
+        : '<p class="note">Sending isn\'t switched on yet. You can send feedback on Discord (see Help → Credits).</p>') + '</div></div>';
+  }
   function renderShare() {
-    const code = APP.shareCode(S), obj = APP.importCode(code), ready = !!shareTarget(), blank = blankBuild();
+    if (noteOnly()) return renderNote();
+    const code = APP.shareCode(S), obj = APP.importCode(code), ready = !!shareTarget();
     let last = 0; try { last = +localStorage.getItem('eventPlanner2.sharedAt') || 0; } catch (e) { }
     const recent = Date.now() - last < 10 * 60e3;
     const btn = shareState === 'sending' ? '<button class="btn" disabled style="width:100%;min-height:48px"><span class="busy"></span>Sending…</button>'
-      : blank ? '<button class="btn" disabled aria-describedby="blank-n" style="width:100%;min-height:48px">Send build to developer</button><p class="note" id="blank-n">Enter your build first: your best wave and the upgrades you own (on each tab, or with the setup in Settings). An empty build can\'t be sent.</p>'
       : '<button class="btn" data-act="shareBuild" style="width:100%;min-height:48px">Send build to developer</button>';
     const msg = shareState === 'sent' ? '<div class="callout ok2" style="margin-top:10px"><b>Thanks!</b><p>Your build was sent.</p></div>'
       : shareState === 'failed' ? '<div class="callout bad2" style="margin-top:10px"><b>Couldn\'t send it</b><p>Check your connection and try again, or copy the code and send it on Discord (see Credits).</p></div>'
@@ -1942,11 +2176,10 @@
   }
   // ---------- links from outside: #guide, #whats-new, #credits and #feedback open those pages (also any tab, e.g.
   // #rewards, and a Guide topic: #guide/boons). The address keeps up with the page you're on, so it can be copied.
-  // Guide, What's new and Credits open even before setup ("peek"); pages that need a build open once setup is done.
+  // Pages that need a build open once setup is done; the rest open any time.
   const ROUTES = { plan: ['plan'], stats: ['fight'], refinery: ['refinery'], training: ['training'], snowflakes: ['snow'], boons: ['boons'],
     rewards: ['rewards'], settings: ['settings'], feedback: ['share'], guide: ['help', 'guide'], 'whats-new': ['help', 'changes'], credits: ['help', 'credits'] };
   const ROUTE_ALIAS = { share: 'feedback', changes: 'whats-new', changelog: 'whats-new', whatsnew: 'whats-new', news: 'whats-new', snow: 'snowflakes', fight: 'stats', help: 'guide' };
-  let peek = false;
   function applyRoute() {
     let h = ''; try { h = decodeURIComponent(location.hash || ''); } catch (e) { }
     const parts = h.replace(/^#\/?/, '').toLowerCase().trim().split('/'), slug = ROUTE_ALIAS[parts[0]] || parts[0], r = ROUTES[slug];
@@ -1955,14 +2188,12 @@
     if (r[0] === 'help') {
       S.ui.tab = 'help'; S.ui.helpView = r[1];
       if (r[1] === 'guide' && parts[1] && GUIDE.some(g => g[1].some(x => x[0] === parts[1]))) S.ui.guideAt = parts[1];
-      if (!S.setupDone) peek = true;
-    } else if (S.setupDone) S.ui.tab = r[0];
-    else S.ui.afterSetup = r[0];
+    } else if (S.setupDone || !BUILD_TABS.includes(r[0])) S.ui.tab = r[0];
+    else { S.ui.tab = 'setup'; S.ui.afterSetup = r[0]; }
     APP.store(S); return true;
   }
   function syncHash() {
-    let slug = '';
-    if (S.setupDone || peek) slug = S.ui.tab === 'help' ? ({ changes: 'whats-new', credits: 'credits' })[S.ui.helpView] || 'guide' : Object.keys(ROUTES).find(k => ROUTES[k].length === 1 && ROUTES[k][0] === S.ui.tab) || '';
+    const slug = S.ui.tab === 'help' ? ({ changes: 'whats-new', credits: 'credits' })[S.ui.helpView] || 'guide' : Object.keys(ROUTES).find(k => ROUTES[k].length === 1 && ROUTES[k][0] === S.ui.tab) || '';
     const want = slug ? '#' + slug : '';
     if ((location.hash || '') === want) return;
     try { history.replaceState(null, '', location.pathname + location.search + want); } catch (e) { }
@@ -1974,11 +2205,11 @@
     document.documentElement.dataset.run = S.save.run === 'corrupted' ? 'corrupted' : 'normal';
     APP.applyLook(S);
     if (['guide', 'changes', 'credits'].includes(S.ui.tab)) { S.ui.helpView = S.ui.tab; S.ui.tab = 'help'; }
+    if (!S.setupDone && !tabsNow().some(t => t[0] === S.ui.tab)) S.ui.tab = 'setup';
     renderTabs(); renderChips();
     const t = S.ui.tab;
-    if (!S.setupDone) document.documentElement.dataset.setup = '1'; else delete document.documentElement.dataset.setup;
-    if (S.setupDone) peek = false;
-    (!S.setupDone && !(peek && t === 'help') ? renderSetup : { plan: renderPlan, fight: renderFight, refinery: renderRefinery, training: renderTraining, snow: renderSnow, boons: renderBoons, rewards: renderRewards, settings: renderSettings, share: renderShare, help: renderHelp }[t] || renderPlan)();
+    if (!S.setupDone || t === 'setup') document.documentElement.dataset.setup = '1'; else delete document.documentElement.dataset.setup;   // no planning banner
+    ({ setup: renderSetup, plan: renderPlan, fight: renderFight, refinery: renderRefinery, training: renderTraining, snow: renderSnow, boons: renderBoons, rewards: renderRewards, settings: renderSettings, share: renderShare, help: renderHelp }[t] || renderPlan)();
     refreshNodeFly(); syncHash();
     if (fsig && !flyNode) { const el = findSig(fsig); if (el && el !== document.activeElement && !(el.tagName === 'SELECT' && lastPointer)) { el.focus({ preventScroll: true }); if (sel && el.setSelectionRange) try { el.setSelectionRange(sel[0], sel[1]); } catch (e) { } } }
     if (Math.abs(window.scrollY - y0) > 1) window.scrollTo(0, y0);   // a rebuild never moves the page; tab changes scroll to the top themselves
@@ -2015,18 +2246,38 @@
       // a list that hasn't refreshed yet can still show a rank you just bought elsewhere: never charge for it twice
       if (EP.rankOf(S.save, id) >= (it.kind === 'buddy' ? 1 : rank)) { toast('You already have ' + esc(it.def.name) + (it.kind === 'buddy' ? '' : ' ' + rank) + '.'); render(); return; }
       if (it.kind !== 'buddy' && EP.rankOf(S.save, id) < rank - 1) { toast('Buy ' + esc(it.def.name) + ' ' + (rank - 1) + ' first.'); render(); return; }
-      snapshot();
+      snapshot(false, true);
       if (setRank(id, Math.max(EP.rankOf(S.save, id), it.kind === 'buddy' ? 1 : rank)) === false) return;
-      const held = walletGet(cur) || 0, over = Math.max(0, EP.itemCost(id, rank) - held);
+      const held = walletGet(cur) || 0, over = Math.max(0, EP.itemCost(id, rank, S.save.run) - held);
       if (over) { S.ui.ckSpent = S.ui.ckSpent || {}; S.ui.ckSpent[cur] = (S.ui.ckSpent[cur] || 0) + over; }   // paid from income since the last check-in
-      walletSet(cur, Math.max(0, held - EP.itemCost(id, rank))); S.example = false; APP.logBuy(S, Date.now(), id, rank, cur, EP.itemCost(id, rank));
-      const P = S.ui.prio && S.ui.prio[prioTab([cur])], done = !P || !P.rows.some(prioOpen);
-      if (done && P) P.syncAfter = Date.now();   // the next set waits for a plan that includes this purchase
+      walletSet(cur, Math.max(0, held - EP.itemCost(id, rank, S.save.run))); S.example = false; APP.logBuy(S, Date.now(), id, rank, cur, EP.itemCost(id, rank, S.save.run));
+      const P = S.ui.prio && S.ui.prio[prioTab([cur])], done = !P || !P.rows.some(prioOpen);   // the next set waits for a plan that includes this purchase
       toast('Bought ' + esc(it.def.name) + ' ' + (it.kind === 'buddy' ? '' : rank) + '.' + (done ? ' That finishes this set; planning the next ' + PRIO_SET + '.' : ''), true);
-      S.ui.prioDirty = true;
-      changed(done ? undefined : { noPlan: true }); return;
+      // on the Plan tab a notice can appear on a list above: keep the list you're buying from where it is on the screen
+      const sec = b.closest('.bns'), at = sec && sec.getBoundingClientRect().top;
+      if (done) ['refinery', 'training', 'snow'].filter(otherBuys).forEach(t => { S.ui.prio[t].redo = true; });   // a new plan is coming anyway: the other lists use it too
+      changed(done ? undefined : { noPlan: true });
+      if (sec) { const s2 = main.querySelector('.bns[data-list="' + sec.dataset.list + '"]'); if (s2) window.scrollBy(0, s2.getBoundingClientRect().top - at); }
+      return;
     }
-    if (act === 'prioReset') { if (S.ui.prio) delete S.ui.prio[b.dataset.tab]; APP.store(S); render(); toast('Upgrade Priority updated.'); return; }
+    if (act === 'planNow') { refreshPriorities(); runPlan(); APP.store(S); render(); return; }   // the bar: a full plan and new lists on every tab
+    if (act === 'listsNow') {   // a notice on the Plan tab: a full plan; the list you were buying from stays as it is
+      ['refinery', 'training', 'snow'].filter(otherBuys).forEach(t => { S.ui.prio[t].redo = true; });
+      const sec = b.closest('.bns'), at = sec.getBoundingClientRect().top; runPlan(); APP.store(S); render();
+      const s2 = main.querySelector('.bns[data-list="' + sec.dataset.list + '"]'); if (s2) window.scrollBy(0, s2.getBoundingClientRect().top - at);
+      return;
+    }
+    if (act === 'giftSeen' || act === 'giftClear') {
+      if (act === 'giftSeen') giftTap(); else delete gifts().log;
+      APP.store(S); render(); toast(act === 'giftSeen' ? 'Gift time saved. The next one is due in about ' + fmtH(GIFT_H) + '.' : 'Gift times cleared.'); return;
+    }
+    if (act === 'goalSee') { if (S.ui.tab !== 'plan') { S.ui.tab = 'plan'; APP.store(S); render(); } const p = document.getElementById('goal-ask'); if (p) { p.scrollIntoView({ block: 'center' }); p.focus({ preventScroll: true }); } return; }
+    if (act === 'goalSwitch' || act === 'goalKeep') {
+      S.ui.goalKept = planKey();   // asked once for this goal: picking it again later doesn't ask again
+      if (act === 'goalKeep') { APP.store(S); render(); } else { S.settings.goal = 'highest'; refreshPriorities(); changed(); toast('Goal set to Highest before event end. You can change it under Event Goal.'); }
+      const s = document.querySelector('.panel.goal'); if (s) { s.tabIndex = -1; s.focus({ preventScroll: true }); } return;   // not the goal picker: a focused box holds back page updates
+    }
+    if (act === 'prioReset') { const P = S.ui.prio && S.ui.prio[b.dataset.tab]; if (P) P.redo = true; runPlan(); APP.store(S); render(); toast(planReady() ? 'Upgrade Priority updated.' : 'Updating Upgrade Priority.'); return; }
     if (act === 'snowSetFly') { openSnowSetFly(); return; }
     if (act === 'res') { openFly((b.dataset.keys || '').split(',').filter(Boolean)); return; }
     if (act === 'ckStep') { if (b.dataset.d === 'done') { closeFly(); return; } const f = document.getElementById('fly'); ckGo((+f.dataset.step || 0) + (+b.dataset.d || 0)); return; }
@@ -2062,7 +2313,6 @@
       else { const q = main.querySelector('.hlp[data-id="' + f.help + '"]'); if (q) q.focus({ preventScroll: true }); }
       return;
     }
-    if (act === 'peekEnd') { peek = false; S.ui.tab = 'plan'; S.ui.guideAt = ''; APP.store(S); render(); window.scrollTo(0, 0); return; }
     if (act === 'helpView') { guideFrom = null; S.ui.helpView = b.dataset.v; S.ui.guideAt = ''; APP.store(S); render(); window.scrollTo(0, 0); return; }
     if (act === 'guide' && b.closest('#fly') && !b.dataset.full) {   // a ? inside a flyout: show the topic right there, keep what's typed
       ev.preventDefault(); flyHelp(b, id); return; }
@@ -2076,13 +2326,16 @@
     if (act === 'flyHelpClose') { const h = b.closest('.flyhelp'); if (h) { const ret = h.previousElementSibling; h.remove(); const q = ret && ret.querySelector('.hlp[aria-expanded]'); if (q) { q.setAttribute('aria-expanded', 'false'); q.focus({ preventScroll: true }); } } return; }
     if (act === 'guide') {
       ev.preventDefault();
-      const inFly = !!b.closest('#fly'), tabRec = TABS.find(x => x[0] === S.ui.tab);
+      const inFly = !!b.closest('#fly'), tabRec = tabInfo(S.ui.tab);
       guideFrom = S.ui.tab === 'help' ? null : { tab: S.ui.tab, y: window.scrollY, help: id, fly: inFly && document.getElementById('f-order') ? 'snowSet' : null, label: tabRec ? tabRec[1] : 'Plan' };
       closeFly(true); shareState = ''; selNode = null; setMenu(false); S.ui.tab = 'help'; S.ui.helpView = 'guide'; S.ui.guideAt = id || ''; APP.store(S); render(); focusGuide(); return; }
     if (act === 'menu') { setMenu(document.getElementById('menu').hidden); return; }
     if (act === 'tab') {
       shareState = ''; S.ui.guideAt = ''; guideFrom = null; const from = S.ui.tab; S.ui.tab = b.dataset.v; selNode = null; setMenu(false);
-      if (S.ui.prioDirty && b.dataset.v !== from && UPGRADE_TABS.includes(b.dataset.v)) { refreshPriorities(); APP.store(S); render(); runPlan(); window.scrollTo(0, 0); return; }
+      if (S.setupDone && b.dataset.v !== from) {
+        if (UPGRADE_TABS.includes(b.dataset.v) && S.ui.prioFor !== buildId()) { refreshPriorities(); runPlan(); }
+        else if (b.dataset.v === 'fight' && R.keys && R.keys.mc !== planNow().keys.mc) runPlan();   // Stats after a purchase: the lists stay, the numbers follow
+      }
       APP.store(S); render(); window.scrollTo(0, 0); return;
     }
     if (act === 'myRunsClear') { delete S.ui.myRuns; delete S.ui.myRunsDraft; APP.store(S); render(); return; }
@@ -2104,18 +2357,18 @@
       toast('Bought ' + esc(x.name) + ' ' + x.rank + (id === 'g_boon' ? '. Add the boon you pick on the Boons tab.' : '.'), true);
       changed(); return;
     }
-    if (act === 'undo') { if (undoSnap) { const u = JSON.parse(undoSnap); S.save = u.save; S.wallet = u.wallet; undoSnap = null; document.getElementById('toast').innerHTML = ''; changed(); } return; }
+    if (act === 'undo') { if (undoSnap) { const u = JSON.parse(undoSnap); S.save = u.save; S.wallet = u.wallet; S.ui.prio = u.prio || {}; S.ui.prioFor = u.prioFor; if (u.settings) { S.settings = u.settings; if (u.gifts) S.ui.gifts = u.gifts; else delete S.ui.gifts; S.setupDone = u.setupDone; R = {}; if (S.setupDone && S.ui.tab === 'setup') S.ui.tab = 'plan'; } undoSnap = null; document.getElementById('toast').innerHTML = ''; changed({ noPlan: u.buy && !planKept() }); } return; }
     if (act === 'corruptFly') { openCorruptFly(); return; }
     if (act === 'corruptGo') {
       const p = acPlan(cfSnow()), bought = b.dataset.buy && p.r > p.r0;
-      snapshot();
+      snapshot(true);
       if (bought) setRank('s_autocatch', p.r);
       const f = document.getElementById('fly'); f.hidden = true; f.innerHTML = '';
       const c = EP.corrupt(S.save, Object.assign({}, S.wallet, { bars: S.wallet.bars }));
       const s = c.state; s.bestWave = 1; delete s._pendingPicks; S.save = s;
       S.wallet = { coins: 0, snow: 0, gems: S.wallet.gems, bars: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, gem: S.wallet.bars.gem } };
-      S.settings.goal = 'corrupt500'; S.settings.goalPinned = false; S.ui.autoNote = ''; S.ui.corruptedAt = Date.now();
-      toast((bought ? 'Auto Catch set to rank ' + p.r + '. ' : '') + 'Reset to the corrupted run. Add your starting boons on the Boons tab.', true); changed(); return;
+      S.settings.goal = 'corrupt500';
+      toast((bought ? 'Auto Catch set to rank ' + p.r + '. ' : '') + 'Reset to the corrupted run. Add your starting boons on the Boons tab.', true); newBuild(); changed(); return;
     }
     if (act && act.startsWith('setup')) {
       const n = SETUP_STEPS.length, go = k => { S.ui.setupStep = Math.max(0, Math.min(n - 1, k)); S.ui.setupImp = false; APP.store(S); render(); window.scrollTo(0, 0); };
@@ -2125,11 +2378,11 @@
       if (act === 'setupBack') return go((S.ui.setupStep || 0) - 1);
       if (act === 'setupImport') { S.ui.setupImp = true; render(); const t = document.getElementById('su-imp'); if (t) t.focus(); return; }
       if (act === 'setupImportGo') {
-        try { const o = APP.importCode(document.getElementById('su-imp').value); S.log = APP.cleanLog(null); S.save = Object.assign(EP.emptyState(o.save.run), o.save); S.wallet = Object.assign(APP.defaults().wallet, o.wallet || {}); S.settings = Object.assign(APP.defaults().settings, o.settings || {}, { look: (o.settings && o.settings.look) || S.settings.look }); S.example = false; APP.restoreRuns(o); }
+        try { const o = APP.importCode(document.getElementById('su-imp').value); S.log = APP.cleanLog(null); S.save = Object.assign(EP.emptyState(o.save.run), o.save); S.wallet = Object.assign(APP.defaults().wallet, o.wallet || {}); S.settings = Object.assign(APP.defaults().settings, o.settings || {}, { look: (o.settings && o.settings.look) || S.settings.look }); S.example = false; APP.restoreRuns(o); APP.restoreGifts(o); }
         catch (e) { toast('That code could not be read.'); return; }
-        S.setupDone = true; S.ui.tab = S.ui.afterSetup || 'plan'; delete S.ui.afterSetup; toast('Build imported.', true); changed(); window.scrollTo(0, 0); return;
+        S.setupDone = true; S.ui.tab = S.ui.afterSetup || 'plan'; delete S.ui.afterSetup; toast('Build imported.', true); newBuild(); changed(); window.scrollTo(0, 0); return;
       }
-      if (act === 'setupSkip' || act === 'setupFinish') { S.setupDone = true; S.ui.tab = S.ui.afterSetup || 'plan'; delete S.ui.afterSetup; S.ui.setupStep = 0; changed(); window.scrollTo(0, 0); return; }
+      if (act === 'setupSkip' || act === 'setupFinish') { S.setupDone = true; S.ui.tab = S.ui.afterSetup || 'plan'; delete S.ui.afterSetup; S.ui.setupStep = 0; refreshPriorities(); changed(); window.scrollTo(0, 0); return; }
       // Max all asks first: the first tap arms it for a few seconds, the second sets every rank in the section to max
       if (act === 'setupMax' && sec && !sec.noMax && setupArm !== b.dataset.sec) {
         setupArm = b.dataset.sec; clearTimeout(setupArmT); setupArmT = setTimeout(() => { setupArm = null; softRender(); }, 5000); render(); return;
@@ -2141,7 +2394,7 @@
       }
       return;
     }
-    if (act === 'runSetup') { S.setupDone = false; S.ui.setupStep = 1; APP.store(S); render(); window.scrollTo(0, 0); return; }
+    if (act === 'runSetup') { if (S.setupDone) S.ui.setupStep = 1; S.ui.tab = 'setup'; APP.store(S); render(); window.scrollTo(0, 0); return; }
     if (act === 'goPlaystyle') {   // Plan → Settings, scrolled to the Playstyle card
       S.ui.tab = 'settings'; selNode = null; setMenu(false); APP.store(S); render();
       const el = document.getElementById('playstyle');
@@ -2150,8 +2403,16 @@
     }
     if (act === 'copyDiscord') { navigator.clipboard.writeText('_lite').then(() => toast('Discord name copied.'), () => toast('Discord name: _lite')); return; }
     if (act === 'copyShare') { navigator.clipboard.writeText(APP.shareCode(S)).then(() => toast('Build code copied.'), () => toast('Copy the code from the box below.')); return; }
+    if (act === 'shareNote') {
+      const url = shareTarget(), t = reportVals().notes; if (!url || shareState === 'sending') return;
+      if (!t) { toast('Write your feedback first.'); const n = document.getElementById('rp-notes'); if (n) n.focus(); return; }
+      const body = new URLSearchParams(); body.set(repEntry('notes'), t);
+      shareState = 'sending'; render();
+      fetch(url, { method: 'POST', mode: 'no-cors', body }).then(() => { shareState = 'sent'; if (S.ui.report) delete S.ui.report.notes; APP.store(S); }, () => { shareState = 'failed'; }).then(() => { if (S.ui.tab === 'share') render(); });
+      return;
+    }
     if (act === 'shareBuild') {
-      if (blankBuild()) return;
+      if (noteOnly()) return;
       const url = shareTarget(); if (!url || shareState === 'sending') return;
       const body = new URLSearchParams(); body.set(APP.SHARE.codeEntry, APP.shareCode(S));
       const rv = reportVals(); for (const k in rv) (Array.isArray(rv[k]) ? rv[k] : [rv[k]]).forEach(x => body.append(repEntry(k), x));
@@ -2162,11 +2423,11 @@
       return;
     }
     if (act === 'copy') { const t = document.getElementById('code'); try { navigator.clipboard.writeText(t.value).then(() => toast('Code copied.'), () => { t.select(); toast('Select and copy the code.'); }); } catch (e) { t.select(); } return; }
-    if (act === 'import') { try { const o = APP.importCode(document.getElementById('imp').value); snapshot(); S.log = APP.cleanLog(null); S.save = Object.assign(EP.emptyState(o.save.run), o.save); S.wallet = Object.assign(APP.defaults().wallet, o.wallet || {}); S.settings = Object.assign(APP.defaults().settings, o.settings || {}, { look: (o.settings && o.settings.look) || S.settings.look }); S.example = false; APP.restoreRuns(o); toast('Build imported.', true); changed(); } catch (e) { toast('That code could not be read.'); } return; }
-    if (act === 'example') { loadExample().then(() => { toast('Example save loaded.', true); changed(); }); return; }
+    if (act === 'import') { try { const o = APP.importCode(document.getElementById('imp').value); snapshot(true); S.log = APP.cleanLog(null); S.save = Object.assign(EP.emptyState(o.save.run), o.save); S.wallet = Object.assign(APP.defaults().wallet, o.wallet || {}); S.settings = Object.assign(APP.defaults().settings, o.settings || {}, { look: (o.settings && o.settings.look) || S.settings.look }); S.example = false; S.setupDone = true; delete S.ui.afterSetup; APP.restoreRuns(o); APP.restoreGifts(o); toast('Build imported.', true); newBuild(); changed(); } catch (e) { toast('That code could not be read.'); } return; }
+    if (act === 'example') { loadExample().then(() => { toast('Example save loaded.', true); newBuild(); changed(); }); return; }
     if (act === 'reset') {
       if (!renderSettings.armed) { renderSettings.armed = true; render(); setTimeout(() => { renderSettings.armed = false; }, 5000); return; }
-      renderSettings.armed = false; snapshot(); const d = APP.defaults(); S.save = d.save; S.wallet = d.wallet; S.log = APP.cleanLog(null); S.example = false; S.setupDone = false; S.ui.setupStep = 0; toast('Started fresh.', true); changed(); window.scrollTo(0, 0); return;
+      renderSettings.armed = false; snapshot(true); const d = APP.defaults(); S.save = d.save; S.wallet = d.wallet; S.log = APP.cleanLog(null); S.example = false; S.setupDone = false; S.ui.setupStep = 0; S.ui.tab = 'setup'; toast('Started fresh.', true); newBuild(); changed(); window.scrollTo(0, 0); return;
     }
   });
   document.addEventListener('toggle', ev => { if (ev.target.matches && ev.target.matches('details[data-rpx]')) { S.ui.repOpen = ev.target.open; APP.store(S); } }, true);
@@ -2214,7 +2475,8 @@
       L[k] = el.type === 'checkbox' ? el.checked : (k === 'textSize' ? +el.value : el.value);
       APP.applyLook(S); APP.store(S); render(); if (S.ui.tab === 'plan') drawForecast(); return;
     }
-    if (el.dataset.goal) { S.settings.goal = el.value; S.settings.goalPinned = el.value !== 'highest'; S.ui.autoNote = ''; refreshPriorities(); changed({ noRender: !document.getElementById('fly').hidden }); return; }
+    if (el.dataset.goal) { S.settings.goal = el.value; refreshPriorities(); changed({ noRender: !document.getElementById('fly').hidden }); return; }
+    if (el.dataset.s === 'reachSpan') { S.settings.reachSpan = +el.value; rrSel = null; APP.store(S); return; }   // display only, shown on the Stats tab; a picked block belongs to the old span
     if (el.dataset.s === 'reachDetail') { S.settings.reachDetail = el.value === '1'; APP.store(S); return; }   // display only, shown on the Stats tab
     if (el.dataset.s === 'buyAny') { S.settings.buyAny = el.value === '1'; APP.store(S); return; }   // shown from the next render   // display only: no re-plan, no re-render (iPhone picker)
     if (el.dataset.s === 'rwReveal' || el.dataset.s === 'rwWorlds') {
@@ -2236,7 +2498,7 @@
     if (el.dataset.save) {
       const k = el.dataset.save; let v = el.value;
       if (k === 'bestWave') v = Math.max(1, Math.round(+v || 0));
-      S.save[k] = v; S.example = false; if (k === 'run') { S.settings.goalPinned = false; S.ui.autoNote = ''; } APP.fixGoal(S); if (S.setupDone) refreshPriorities(); done(); return;
+      S.save[k] = v; S.example = false; APP.fixGoal(S); if (S.setupDone) refreshPriorities(); done(); return;
     }
   });
   // Number boxes: select everything on focus so a new value replaces the old one (iOS needs the
@@ -2302,7 +2564,7 @@
     const ex = await fetch('app/example-sit.json').then(r => r.json());
     delete ex._doc; S.save = Object.assign(EP.emptyState(ex.run), ex);
     S.wallet = { coins: 36675, snow: 28347, gems: 0, ores: { t1: 6, t2: 0, t3: 0, t4: 1, t5: 0 }, bars: { t1: 231, t2: 80, t3: 27, t4: 45, t5: 13, gem: 185 } };
-    S.settings.goal = 'corrupt500'; S.settings.goalPinned = false; S.ui.autoNote = ''; S.example = true; S.setupDone = true;
+    S.settings.goal = 'corrupt500'; S.example = true; S.setupDone = true;
   }
 
   async function boot() {
@@ -2311,10 +2573,13 @@
       S = APP.load(); if (S.ui) S.ui.guideAt = "";   // a Guide highlight never outlives the visit that set it
       APP.fixGoal(S); APP.store(S);
       const routed = applyRoute();
-      startWorker(); render(); watchChart(); runPlan();
+      if (!S.setupDone && !routed) S.ui.tab = 'setup';
+      delete S.ui.prioDirty; delete S.ui.prioSyncAfter; delete S.ui.autoNote; delete S.settings.goalPinned;   // up to 2.6.0
+      startWorker(); loadPlan(); loadDeep(); render(); watchChart(); runPlan();
       if (routed && S.ui.guideAt) focusGuide();
       window.addEventListener('hashchange', () => { if (applyRoute()) { render(); if (S.ui.guideAt) focusGuide(); else window.scrollTo(0, 0); } else syncHash(); });
-      setInterval(renderChips, 60000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) drawBar(); });   // back on a page left open: show the plan's age right away
+      setInterval(() => { renderChips(); drawBar(); const g = document.getElementById('gf-next'); if (g) g.innerHTML = giftNext(); }, 60000);
     } catch (e) {
       main.innerHTML = '<div class="panel bad">Could not start: ' + esc(e.message || e) + '</div>';
     }

@@ -1,5 +1,5 @@
 {
-  "_doc": "Ore tiers and smelting. smeltTime is base seconds per bar; actual real seconds = base / (1 + refinePct/100), as the in-game craft timer shows (event speed is already included; developer, 2026-12-11). Bases 60/90/120/150/180 confirmed (T4 44.1 s and T5 52.9 s at +240% refining). Queue holds 20 bars per tier.",
+  "_doc": "Ore tiers and smelting. smeltTime is base seconds per bar; the in-game craft timer starts at base / (1 + refinePct/100) event seconds and runs at event speed, so real seconds = that / event speed (1.3 in corrupted; developer's video 2026-12-15: timer 17.6 s, done in 13.51 s). Bases 60/90/120/150/180 confirmed (T4 44.1 s and T5 52.9 s at +240% refining). Queue holds 20 bars per tier.",
   "queueMax": 20,
   "tiers": [
     {
@@ -57,12 +57,12 @@
     }
   ],
   "tierWeights": {
-    "_doc": "Spawn odds per tier, from 7,570 ores mined: 5,232 across two offline summaries and an 18-min live run (Sit's corrupted save), plus two offline summaries at W305 corrupted, 1,784 in 46m 34s and 549 in 15m 33s (ores shown + bars x ore per bar). Normal run uses t1-t4 only, renormalised.",
-    "t1": 47.0,
-    "t2": 21.9,
-    "t3": 14.3,
-    "t4": 8.6,
-    "t5": 8.3
+    "_doc": "Spawn odds per tier. 16,994 pooled ores read 45.7 / 23.0 / 16.1 / 7.8 / 7.3%, against 46.2 / 23.1 / 15.4 / 7.7 / 7.7% here. Before: 47.0 / 21.9 / 14.3 / 8.6 / 8.3, from 7,570 ores mined: 5,232 across two offline summaries and an 18-min live run (Sit's corrupted save), plus two offline summaries at W305 corrupted, 1,784 in 46m 34s and 549 in 15m 33s (ores shown + bars x ore per bar). Normal run uses t1-t4 only, renormalised.",
+    "t1": 6,
+    "t2": 3,
+    "t3": 2,
+    "t4": 1,
+    "t5": 1
   },
   "autoMine": {
     "_doc": "One Auto Mine roll when a node spawns (confirmed by the developer note and data: live 477 ores in 18 min vs 467 predicted; offline 1h45m 2,854 vs ~2,660; fresh save 53 vs 48). Checked 2026-12-11 on the developer's build: live W1-W405 904 vs 923, overnight offline 14,530 vs 14,396 (bars x ore per bar, auto-craft on), 1 h offline 1,705 vs 1,675 (auto-craft off). Offline ore = live ore; every-node mining offline is ruled out.",

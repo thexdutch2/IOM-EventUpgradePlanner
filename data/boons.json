@@ -1,6 +1,7 @@
 {
   "_doc": "Boon pool. effects are per level. Offers: 3 different boons from those not maxed; pick 1; others return. Empty pool: each pick gives core.emptyPoolBonus instead. defaultRank = your priority order (1 = best), used until the combat model ranks them.",
   "rarities": { "common": { "border": "#8a8f98" }, "rare": { "border": "#2fbf4a" }, "epic": { "border": "#9b4dff" }, "legendary": { "border": "#f0a02a" } },
+  "offer": { "_doc": "Each pick offers this many different boons, drawn one by one by rarity weight from those not maxed.", "count": 3, "weights": { "common": 10, "rare": 4, "epic": 2, "legendary": 1 } },
   "boons": [
     { "id": "ember_heart",   "name": "Ember Heart",        "rarity": "common",    "max": 8, "effects": { "maxHp": 15 },                       "defaultRank": 15 },
     { "id": "whetstone",     "name": "Whetstone Blessing", "rarity": "common",    "max": 5, "effects": { "atk": 4 },                          "defaultRank": 11 },

@@ -37,14 +37,16 @@
     return def.max[run === 'corrupted' ? 1 : 0];
   };
 
-  // Cost of buying rank r (1-based). Explicit cost lists win over the formula.
-  EP.cost = function (def, r) {
+  // Cost of buying rank r (1-based) in the given run. Explicit cost lists win over the formula. Only Unlock a Boon has its
+  // own prices in the corrupted run (costCorrupt); without a run you get the normal one.
+  EP.cost = function (def, r, run) {
+    if (run === 'corrupted' && def.costCorrupt) return def.costCorrupt[r - 1];
     if (def.cost) return def.cost[r - 1];
     if (def.costFirst && r <= def.costFirst.length) return def.costFirst[r - 1];   // ranks changed by a game update
     const gr = def.growth || 1;
     return Math.floor(def.base * Math.pow(gr, r - 1) + 0.5);
   };
-  EP.costRange = function (def, from, to) { let s = 0; for (let r = from + 1; r <= to; r++) s += EP.cost(def, r); return s; };
+  EP.costRange = function (def, from, to, run) { let s = 0; for (let r = from + 1; r <= to; r++) s += EP.cost(def, r, run); return s; };
 
   // Small seeded RNG (mulberry32) so simulations are repeatable.
   EP.rng = function (seed) {

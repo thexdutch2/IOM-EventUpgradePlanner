@@ -7,7 +7,7 @@
     return {
       v: 1, save: s,
       wallet: { coins: 0, snow: 0, gems: 0, ores: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 }, bars: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, gem: 0 } },
-      settings: { goal: 'normal100', goalPinned: false, dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, oldFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
+      settings: { goal: 'normal100', dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, oldFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
         look: { theme: 'event', textSize: 1, font: 'atkinson', contrast: false, cvd: false, motion: 'system', spacing: false, numFmt: 'standard' } },
       ui: { tab: 'plan' }, setupDone: false
     };
@@ -111,7 +111,7 @@
     return mr ? { runs: { waves: mr.v.slice(0, 10), at: mr.at || null } } : {};
   };
   APP.exportCode = function (S) {
-    const json = JSON.stringify(Object.assign({ v: 1, save: S.save, wallet: S.wallet, settings: S.settings }, APP.runsForCode()));
+    const json = JSON.stringify(Object.assign({ v: 1, save: S.save, wallet: S.wallet, settings: S.settings }, APP.runsForCode(), APP.giftsForCode ? APP.giftsForCode() : {}));   // gifts: last gift times seen
     return 'EP2:' + btoa(unescape(encodeURIComponent(json)));
   };
   // Build-only code for the Share tab: the save, resources and the planning settings. No appearance or accessibility settings.
@@ -140,7 +140,7 @@
   APP.GOALS = { normal100: { run: 'normal', wave: 100, label: 'Normal (Wave 100)' }, corrupt500: { run: 'corrupted', wave: 500, label: 'Corrupted (Wave 500)' },
     highest: { run: 'corrupted', wave: 1e9, highest: true, label: 'Highest before event end' } };
   APP.fixGoal = function (S) {
-    if (S.save.run === 'corrupted' && S.settings.goal === 'normal100') { S.settings.goal = 'corrupt500'; S.settings.goalPinned = false; }
+    if (S.save.run === 'corrupted' && S.settings.goal === 'normal100') { S.settings.goal = 'corrupt500'; }
   };
   APP.goalSpec = S => APP.GOALS[S.settings.goal] || APP.GOALS.normal100;
   APP.plannerInput = function (S, now) {
@@ -154,10 +154,26 @@
       settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), awayH: Math.max(0, Math.min(24, st.awayH == null ? APP.DAY_AWAY : +st.awayH || 0)), gems: st.gems, gemCustom: Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
         manualMine: st.tapNodes !== false ? share * ((EP.data.refining && EP.data.refining.manualTap) || 0.5) : 0,   // taps on nodes Auto Mine skipped, live hours only
         offlineCapH: st.founder ? 24 : 12,   // offline progress stops after this long away (founders 24 h)
-        oldFight: !!st.oldFight,   // Settings 'Fight rules': Old = the rules up to 2.4.2 (core.fightRules.old)
+        oldFight: !!st.oldFight,   // Settings 'Fight rules': Old = the fights of 2.6.0 (core.fightRules.old)
         ...APP.snowPlan(APP.goalSpec(S), st.snowOrder) }
     };
   };
+  // What a plan was made from, as text, per part: the simulated runs read only the build and the fight rules, the ranking
+  // also the play settings and the goal's run, the forecast and gem search everything. Same text (and about the same time
+  // left, see planTol) = same answer, as the simulations use fixed seeds. A rank of 0 and no rank are the same build.
+  const RANKS = ['refinement', 'gems', 'tree', 'boons', 'snow', 'buddies'];
+  const sorted = (o, noZero) => { const r = {}; Object.keys(o || {}).sort().forEach(k => { const v = o[k]; if (!(noZero && !v)) r[k] = v && typeof v === 'object' && !Array.isArray(v) ? sorted(v, noZero) : v; }); return r; };
+  APP.buildText = save => { const s = sorted(save); RANKS.forEach(k => { s[k] = sorted(save[k], true); }); return JSON.stringify(sorted(s)); };
+  APP.planKeys = function (input) {
+    const b = APP.buildText(input.state) + '|' + !!input.settings.oldFight, st = sorted(input.settings);
+    const rank = Object.assign({}, st); delete rank.gemCustom; delete rank.snowAuto; rank.gems = st.gems === 'none' ? 'none' : 'some';
+    if (st.gems !== 'custom') delete st.gemCustom;
+    return { mc: b, rank: b + JSON.stringify([rank, input.goal.run]), fc: b + JSON.stringify([st, sorted(input.goal), sorted(input.wallet, true), !!input.hold]) };
+  };
+  // Time left counts down all the time: a plan is reused until it's an hour old, or 5% of the time left near the end.
+  APP.planTol = h => Math.min(1, h * 0.05);
+  APP.hash = function (t) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
   // Snowflake plan. 'auto' (default) picks by goal: a wave goal is reached soonest by value-first spending; for Highest
   // before event end, passives first (skipping ranks that won't earn their cost back within half the time left) ends
   // higher. The cut shrinks with the time left, so near the end snowflakes go to combat. The worker falls back to

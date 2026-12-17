@@ -1,10 +1,21 @@
-/* Offline play: stored ticks are replayed at login, 1 tick per real second, at most one attack per side per tick.
+/* Offline play. core.offline.rule 'step': live fights with every swing snapped to steps of
+   0.25 game-seconds, plus the time lost at each enemy (EP.offlinePause). Rule 'pause': the same without the steps.
+   Rule 'tick' (up to 2.6.0): stored ticks are replayed at login, 1 tick per real second, at most one attack per side per tick.
    Game timers (attack time, walking) advance eventSpeed game-seconds per tick. */
 (function (g) {
   const EP = g.EP;
 
+  // Length of an offline step in game-seconds (0 = swings land at their exact time).
+  EP.offlineStep = function () { const o = EP.data.core.offline; return o.rule === 'step' ? o.stepGameSec : 0; };
+  // Time lost at each enemy offline, in game-seconds, or null when the old tick rule is on.
+  EP.offlinePause = function () { const o = EP.data.core.offline; return o.rule === 'step' ? o.stepGameSec + (o.arrivalLoss || 0) : o.rule === 'pause' ? (o.pausePerEnemy || 0) : null; };
   EP.simulateRunTicks = function (st, opts) {
     opts = opts || {};
+    const pause = EP.offlinePause();
+    if (pause != null) {
+      const r = EP.simulateRun(st, Object.assign({}, opts, { pausePerEnemy: pause, stepGameSec: EP.offlineStep(), maxTime: opts.maxTicks }));
+      r.endWave = r.reached; return r;
+    }
     const d = EP.data, p = st.player, spd = st.eventSpeed, run = st.run;
     const contactEnemyFirst = opts.contactEnemyFirst != null ? opts.contactEnemyFirst : !!EP.data.core.contactEnemyFirst;
     const lsOnKill = opts.lifestealOnKill != null ? opts.lifestealOnKill : !!EP.data.core.lifestealOnKill;
@@ -19,13 +30,13 @@
     const cache = {};
     const enemyFor = (def, w) => { const k = def.id + w; return cache[k] || (cache[k] = EP.enemyAt(def, w, run, st.enemy)); };
     // Snowball (off unless opts.snowballEvery or core.snowballSec is set), as in combat.js: every sbEvery real seconds
-    // (= ticks), 2x Attack minus armor to every enemy of the wave still alive; wasted during the between-wave walk.
+    // (= ticks), 2x (Attack minus armor) to every enemy of the wave still alive; wasted during the between-wave walk.
     const sbEvery = opts.snowballEvery != null ? opts.snowballEvery : (d.core.snowballSec || 0);
     let sbNext = sbEvery > 0 ? rand() * sbEvery : Infinity, sbProcs = 0, sbKills = 0, sbWasted = 0;
     let es = [], eLeft = [], cur = 0;
     const proc = () => {
       sbProcs++;
-      for (let j = cur; j < es.length; j++) if (eLeft[j] > 0) { eLeft[j] -= Math.max(minHit, 2 * p.atk - es[j].armor); if (eLeft[j] <= 0) sbKills++; }
+      for (let j = cur; j < es.length; j++) if (eLeft[j] > 0) { eLeft[j] -= 2 * Math.max(minHit, p.atk - es[j].armor); if (eLeft[j] <= 0) sbKills++; }
     };
     // Walking is continuous (spd game-seconds per tick, fractions carry over); the contact strike happens on arrival.
     const walk = (gameSec, wasted) => {
@@ -41,14 +52,14 @@
         walk(walkE, false);
         if (eLeft[cur] <= 0) {   // killed on the path by a Snowball: no fight, no contact swing
           kills++; if (e.boss) bosses++;
-          coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
+          coins += EP.coinsFor(e, p.coinBonus);
           if (ticks >= maxTicks) break outer;
           continue;
         }
         let eHp = eLeft[cur], pAcc = p.atkTime, eAcc = e.atkTime;          // both strike on contact
         const pHit = EP.playerHitChance(p, e), eHit = EP.enemyHitChance(p, e);
         const pBase = Math.max(minHit, p.atk - e.armor);
-        let eBase = Math.max(minHit, e.atk - p.armor), enr = 0;
+        const t0 = ticks;
         let first = true;
         const pAct = () => {
           if (pAcc >= p.atkTime) {
@@ -62,11 +73,8 @@
         const eAct = () => {
           if (eAcc >= e.atkTime) {
             eAcc = Math.min(eAcc - e.atkTime, e.atkTime * 0.999);
-            if (e.enrage && eHp <= e.hp * e.enrage.belowHpPct / 100) {
-              enr++; eBase = Math.max(minHit, Math.round(e.rawAtk * (1 + e.enrage.atkStackPct / 100 * enr)) + (st.enemy.atk || 0) - p.armor);
-            }
             if (rand() < eHit) {
-              let dmg = eBase; if (rand() * 100 < e.critCh) dmg *= e.critDmg;
+              let dmg = EP.enemyHitAt(p, e, (ticks - t0) * spd); if (rand() * 100 < e.critCh) dmg *= e.critDmg;
               hp -= dmg;
             }
           }
@@ -90,7 +98,7 @@
         }
         if (died) { cause = e.name; break outer; }
         kills++; if (e.boss) bosses++;
-        coins += Math.floor(e.coinBase * EP.coinFactor(wave) * p.coinBonus / 100);
+        coins += EP.coinsFor(e, p.coinBonus);
         if (ticks >= maxTicks) break outer;
       }
       walk(walkW, true);
