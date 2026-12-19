@@ -42,6 +42,21 @@
     if (it.kind === 'buddy') return it.def.unlock;
     return EP.cost(it.def, r, run);
   };
+  // Auto Gem Bar Refining goes first once more gems wait to become bars than one refinery queue holds (see rankCandidates)
+  EP.gemCraftFirst = function (state, gemsWaiting) {
+    const id = EP.autoCraftIds.gem;
+    return !!id && EP.rankOf(state, id) < 1 && (gemsWaiting || 0) > EP.data.refining.queueMax * EP.data.gems.gemsPerBar;
+  };
+  // Gems a planner input turns into gem bars, for that rule in the ranking: held, plus the extra the gem setting buys.
+  // Minimum's amount isn't known before its search, so it counts up to the full amount (its list keeps only what the
+  // forecast buys). The page's ranking key (APP.planKeys) carries the rule's answer, as the wallet isn't in that key.
+  EP.gemsWaiting = function (input) {
+    const S = input.settings, w = input.wallet || {};
+    if (!(S.gems === 'all' || S.gems === 'custom' || (S.gems === 'min' && !input.goal.highest))) return 0;
+    const have = (w.gems || 0) + ((w.bars && w.bars.gem) || 0) * EP.data.gems.gemsPerBar;
+    const target = S.gems === 'custom' ? Math.round(+S.gemCustom || 0) : EP.gemsToMaxAll(input.state, input.goal.run).gems;
+    return (w.gems || 0) + Math.max(0, target - have);
+  };
   EP.autoCraftOwned = function (state, tier) {
     const id = EP.autoCraftIds[tier]; return id ? EP.rankOf(state, id) > 0 : false;
   };
@@ -274,7 +289,9 @@
   EP.evalOffers = function (state, ctx, ranking) {
     const picks = state._newBoonPicks; const s = clone(state); delete s._newBoonPicks; ranking = ranking || EP.boonOrder(s, null);
     const odds = EP.offerOdds(s, ranking);
-    if (!odds.length) { EP.assignBoonPicks(s, picks, null, ranking); return EP.evalState(s, ctx); }
+    // Every boon maxed: the new picks give the empty pool bonus. A stored count needs them added; without one, the count is
+    // worked out from the picks earned, which already has them (counting up from nothing would drop all the earlier ones).
+    if (!odds.length) { if (s.extraBoonPicks != null) s.extraBoonPicks += picks; return EP.evalState(s, ctx); }
     const b = EP.evalState(s, ctx), out = { front: b.front, income: Object.assign({}, b.income) };
     for (const x of odds) { if (x.p < 1e-4) continue; const s2 = clone(s); s2.boons[x.id] = (s2.boons[x.id] || 0) + 1; const m = EP.evalState(s2, ctx);
       out.front += picks * x.p * (m.front - b.front); for (const k in m.income) out.income[k] = (out.income[k] || 0) + picks * x.p * (m.income[k] - (b.income[k] || 0)); }
@@ -430,6 +447,13 @@
       if (mp) { ownValue = value - ((mp.front - base.front) + incomeValue(base, mp, vctx, c.id)); if (ownValue <= 1e-9) value = 0; }
       return Object.assign({}, c, { dFront, dIncome, value, ownValue, score: c.cost > 0 ? value / c.cost : 0 });
     });
+    // Auto Gem Bar Refining only makes gem bars craft sooner: it adds no waves or income, so the bundle rule above scores
+    // it 0. Without it the refinery crafts one queue per check-in, so with more gems waiting than a queue holds it goes
+    // ahead of every other gem bar upgrade (ctx.gemsWaiting: gems the plan turns into gem bars).
+    if (EP.gemCraftFirst(state, ctx.gemsWaiting)) {
+      const gid = EP.autoCraftIds.gem, top = Math.max(1e-6, ...list.filter(x => x.cur === 'gemBars' && x.id !== gid).map(x => x.score));
+      list.forEach(x => { if (x.id === gid) { x.score = 2 * top; x.value = x.ownValue = x.score * x.cost; } });
+    }
     const routes = list, best = {};
     for (const x of routes) if (!best[x.id] || x.score > best[x.id].score) best[x.id] = x;
     const uniq = routes.filter(x => best[x.id] === x);
@@ -497,12 +521,12 @@
     state.boons = Object.assign({}, state.boons);
     if (owedPicks() > 0) EP.assignBoonOffers(state, owedPicks(), EP.boonOrder(state, null));
     const S = input.settings, goal = input.goal, coarse = !!input.coarse;
-    const useGems = S.gems !== 'none' || input.extraGems > 0;
+    const useGems = S.gems !== 'none' || input.extraGems > 0, craftGems = useGems && !S.gemBarsOnly;   // gemBarsOnly: spend the gem bars held, craft none
     const settings = Object.assign({}, S, { _allowGems: useGems });
     if (!useGems) settings.gems = 'none';
-    const ctxBase = { share: S.share, checkInH: S.checkInH, awayH: S.awayH, offlineCapH: S.offlineCapH, bins: coarse ? 40 : 56, manualCatch: S.manualCatch, manualMine: S.manualMine || 0, carryAC: goal.run === 'corrupted' };
+    const ctxBase = { share: S.share, checkInH: S.checkInH, awayH: S.awayH, offlineCapH: S.offlineCapH, bins: coarse ? 40 : 48, manualCatch: S.manualCatch, manualMine: S.manualMine || 0, carryAC: goal.run === 'corrupted' };
     const timeline = [], buys = [], events = [];
-    let t = 0, reachedAt = null, lastRank = -1e9, ranked = null, corruptedAt = null, cache = {}; const rebought = new Set(), freshCache = {};
+    let t = 0, stepEnd = 0, reachedAt = null, lastRank = -1e9, ranked = null, corruptedAt = null, cache = {}; const rebought = new Set(), freshCache = {};
     // upgrades touching a capped stat (attack time 0.4 s, dodge, crit chance, auto mine, max on field): only these lose
     // value suddenly from one rank to the next, so only these are re-valued between rankings
     const CAPPED = ['atkTime', 'dodge', 'critCh', 'autoMine', 'maxField'], cappedMemo = {};
@@ -511,7 +535,7 @@
     const rewardsClaimed = {};
     const claimRewards = () => {
       const list = d.rewards[state.run] || [];
-      for (const r of list) { const k = state.run + r.wave; if (!rewardsClaimed[k] && state.bestWave >= r.wave) { rewardsClaimed[k] = 1; if (r.gems) { wallet.gems += r.gems; events.push({ h: t, text: 'W' + r.wave + ' reward: ' + r.gems + ' gems' }); } } }
+      for (const r of list) { const k = state.run + r.wave; if (!rewardsClaimed[k] && state.bestWave >= r.wave) { rewardsClaimed[k] = 1; if (r.gems) { wallet.gems += r.gems; events.push({ h: stepEnd, text: 'W' + r.wave + ' reward: ' + r.gems + ' gems' }); } } }
     };
     // rewards at or below the starting best wave were already claimed
     for (const r of d.rewards[state.run] || []) if (state.bestWave >= r.wave) rewardsClaimed[state.run + r.wave] = 1;
@@ -548,9 +572,10 @@
         state.bestWave = 1; miss = {}; replanned = false; corruptedAt = t; events.push({ h: t, text: 'Corrupt' }); ranked = null; cache = {};
         EP.assignBoonOffers(state, state._pendingPicks, ctxBase.boonRanking); delete state._pendingPicks;
       }
-      const dt = coarse ? (t < 24 ? 2 : 6) : (t < 12 ? 0.5 : t < 48 ? 1 : t < 120 ? 3 : 6);
+      stepEnd = Math.min(maxH, t + (coarse ? (t < 24 ? 2 : 6) : (t < 12 ? 0.5 : t < 48 ? 1 : t < 120 ? 3 : 6)));   // the last step stops at the event end
+      const dt = stepEnd - t;   // what a step reaches is known by its end: the goal time, timeline and reward events all use that
       const keepH = Math.max(1, Math.min(24, maxH - t)), horizonH = endAt != null ? Math.max(1, Math.min(keepH, endAt - t)) : keepH;
-      const ctx = Object.assign({}, ctxBase, { horizonH, hoursLeft: maxH - t });
+      const ctx = Object.assign({}, ctxBase, { horizonH, hoursLeft: maxH - t, gemsWaiting: craftGems ? wallet.gems : 0 });
       if (endAt != null && state.run !== goal.run) ctx.keepH = keepH;
       // re-rank: often early, less later
       const rerankEvery = endAt != null ? LAST_RANK : coarse ? (t < 96 ? 12 : 48) : (t < 24 ? 4 : t < 96 ? 18 : 72);
@@ -560,7 +585,7 @@
         ranked = EP.rankCandidates(state, ctx, settings, cache); lastRank = t; cache = {}; rebought.clear();
       }
       // gems -> gem bars (smelting)
-      if (useGems && wallet.gems >= d.gems.gemsPerBar) {
+      if (craftGems && wallet.gems >= d.gems.gemsPerBar) {
         const m0 = EP.evalState(state, ctx);
         const nb = Math.min(Math.floor(wallet.gems / d.gems.gemsPerBar), m0.gemBarCap * dt);
         wallet.bars.gem += nb; wallet.gems -= nb * d.gems.gemsPerBar;
@@ -635,19 +660,21 @@
         const ev = b.levelsOn === 'kills' ? m.killsPerH * dt : m.nodesPerH * dt;
         state.buddies[b.id] = EP.buddyLevelAfter(b, state.buddies[b.id], ev);
       }
-      timeline.push({ h: t, run: state.run, best: state.bestWave, front: +m.front.toFixed(1), coinsPerH: Math.round(m.coinsPerH), snowPerH: Math.round(m.snowPerH) });
-      t += dt;
+      timeline.push({ h: stepEnd, run: state.run, best: state.bestWave, front: +m.front.toFixed(1), coinsPerH: Math.round(m.coinsPerH), snowPerH: Math.round(m.snowPerH) });
+      t = stepEnd;
     }
-    if (reachedAt == null && state.run === goal.run && state.bestWave >= goal.wave) reachedAt = Math.min(t, maxH);
+    if (reachedAt == null && state.run === goal.run && state.bestWave >= goal.wave) reachedAt = t;
     for (const b in state.buddies) state.buddies[b] = Math.floor(state.buddies[b]);
     return { reached: reachedAt != null, etaH: reachedAt, hoursSimulated: t, truncated, gemsSpent, timeline, buys, events, corruptedAt, finalState: state, finalWallet: wallet };
   };
 
   // Gems (in gem bars x 15) still needed to max every gem bar upgrade in this run, or in goalRun when given. From the normal
   // run with a corrupted goal, the ranks the normal run has count at its price: they're bought before corrupting.
+  // Prices come from the indexed upgrades (EP.items), which carry gems.json's 1.4 growth per rank; the raw list doesn't.
   EP.gemsToMaxAll = function (state, goalRun) {
     let bars = 0;
-    for (const u of EP.data.gems.upgrades) {
+    for (const { id } of EP.data.gems.upgrades) {
+      const u = EP.items[id].def;
       const r = EP.rankOf(state, u.id), now = Math.max(r, EP.maxRank(u, state.run)), end = EP.maxRank(u, goalRun || state.run);
       bars += EP.costRange(u, r, Math.min(now, end), state.run) + EP.costRange(u, now, end, goalRun);
     }
@@ -665,18 +692,46 @@
   // onRun(k, n) reports which forecast of about n is running; onProgress is passed to each forecast. A forecast cut short
   // by the safety net is never read as "can't reach": the search stops and says so (truncated), so the goal isn't
   // switched away on a slow or busy device.
+  // Max rewards: a reward counts as reachable only if the forecast gets there with this many hours to spare, as forecast
+  // times lean early (luck, and players growing slower than a perfect plan). 12 h or a tenth of the time left, whichever is
+  // more, but never more than half the time left, so a reward can still be aimed at near the end. Calibrated in
+  // DEVLOG (2026-12-18).
+  EP.SPARE = { minH: 12, share: 0.1, cap: 0.5 };
+  EP.spareH = h => Math.min(h * EP.SPARE.cap, Math.max(EP.SPARE.minH, h * EP.SPARE.share));
+  // Rewards still to earn from a state, in the order they come: the normal run's (until corrupted), then the corrupted run's.
+  EP.rewardsLeft = function (state) {
+    const d = EP.data.rewards, best = Math.max(1, state.bestWave || 1), out = [];
+    if (state.run === 'normal') d.normal.forEach(r => { if (r.wave > best) out.push({ run: 'normal', wave: r.wave }); });
+    d.corrupted.forEach(r => { if (state.run === 'normal' || r.wave > best) out.push({ run: 'corrupted', wave: r.wave }); });
+    return out;
+  };
+  // When a forecast's timeline first has each reward (the end of the step that gets it, like the goal time)
+  EP.rewardTimes = function (state, timeline) {
+    return EP.rewardsLeft(state).map(r => { const e = timeline.find(x => r.run === 'normal' ? x.run === 'corrupted' || x.best >= r.wave : x.run === 'corrupted' && x.best >= r.wave);
+      return Object.assign({ h: e ? e.h : null }, r); });
+  };
+  // The furthest reward a forecast gets with the spare time left over (null: none)
+  EP.topReward = function (state, timeline, hoursLeft) {
+    const late = hoursLeft - EP.spareH(hoursLeft); let top = null;
+    for (const r of EP.rewardTimes(state, timeline)) if (r.h != null && r.h <= late) top = r;
+    return top;
+  };
   EP.minGems = function (input, budgetMs, onRun) {
     const t0 = Date.now(), per = EP.data.gems.gemsPerBar;
     const w = input.wallet || {}, have = (w.gems || 0) + ((w.bars && w.bars.gem) || 0) * per;
     const S = Object.assign({}, input.settings, { gems: 'min' });
     const max = EP.gemsToMaxAll(input.state, input.goal && input.goal.run).gems;   // a corrupted goal opens more gem ranks than the normal run has
     if (max <= 0) return { gems: null, cap: 0 };
-    let k = 0, cut = false, lo = 0, hi = max, best = null, latest = input.hoursLeft - Math.min(12, 0.05 * input.hoursLeft);
+    // Max rewards (input.spareH) wants the spare time Max rewards counts with; the older wave goals 12 h or 5%, whichever is
+    // less, or none when even every gem upgrade only just gets there
+    const spare = input.spareH;
+    let k = 0, cut = false, lo = 0, hi = max, best = null, full = null, latest = input.hoursLeft - (spare != null ? spare : Math.min(12, 0.05 * input.hoursLeft));
     const run = cap => { k++; if (onRun) onRun(k, Math.max(8, k)); const f = EP.forecast(Object.assign({}, input, { settings: S, gemCap: cap, extraGems: Math.max(0, cap - have), budgetMs: 60000 }));
-      if (f.reached && cap === max && f.etaH > latest) latest = input.hoursLeft;
+      if (cap === max) full = f;
+      if (spare == null && f.reached && cap === max && f.etaH > latest) latest = input.hoursLeft;
       if (f.reached && f.etaH <= latest) { hi = cap; best = f; } else if (f.truncated) cut = true; else lo = cap; };
     run(max);
-    if (!best) return cut ? { gems: null, cap: max, truncated: true } : { gems: null, cap: max };
+    if (!best) return cut ? { gems: null, cap: max, truncated: true, full } : { gems: null, cap: max, full };   // full: every gem upgrade's forecast
     const close = () => hi - lo <= Math.max(per * 4, 0.05 * hi);
     let probe = per * 64;   // 960 gems, then x3 until one is enough: most answers are small next to the full amount
     while (!cut && !close()) {
@@ -685,6 +740,6 @@
       if (up) probe *= 3;
       run(mid);
     }
-    return { gems: hi, extra: Math.max(0, hi - have), forecast: best, truncated: cut || undefined };
+    return { gems: hi, extra: Math.max(0, hi - have), forecast: best, full, truncated: cut || undefined };
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -7,7 +7,7 @@
     return {
       v: 1, save: s,
       wallet: { coins: 0, snow: 0, gems: 0, ores: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0 }, bars: { t1: 0, t2: 0, t3: 0, t4: 0, t5: 0, gem: 0 } },
-      settings: { goal: 'normal100', dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, oldFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
+      settings: { goal: 'max', dayPreset: 'sessions', liveHours: 6, checkInH: 3, awayH: 8, gems: 'none', gemCustom: 0, catchByHand: true, tapNodes: true, oldFight: false, snowOrder: 'auto', snowV2: true, founder: false, rwReveal: 'game', rwWorlds: 4,
         look: { theme: 'event', textSize: 1, font: 'atkinson', contrast: false, cvd: false, motion: 'system', spacing: false, numFmt: 'standard' } },
       ui: { tab: 'plan' }, setupDone: false
     };
@@ -42,8 +42,7 @@
     delete S.settings.manualEnd;
     S.settings.look = Object.assign(d.settings.look, S.settings.look || {});
     if (S.settings.gems === 'mine') S.settings.gems = 'all';
-    if (!['normal100', 'corrupt500', 'highest'].includes(S.settings.goal)) S.settings.goal = S.settings.goalRun === 'corrupted' ? 'corrupt500' : 'normal100';
-    delete S.settings.goalRun; delete S.settings.goalWave;
+    APP.migrateGoal(S.settings);
     S.ui = Object.assign(d.ui, S.ui || {});
     S.log = APP.cleanLog(S.log);
     // picks after the boon pool emptied are now worked out from the best wave; drop the old typed-in number (not the example's)
@@ -127,7 +126,7 @@
     code = String(code || '').replace(/\s+/g, '').replace(/^ep2:/i, '');
     const obj = JSON.parse(decodeURIComponent(escape(atob(code))));
     if (!obj || obj.v !== 1 || !obj.save) throw new Error('Not a planner code');
-    if (obj.settings) { APP.migrateSnow(obj.settings); APP.fixDay(obj.settings); }
+    if (obj.settings) { APP.migrateSnow(obj.settings); APP.fixDay(obj.settings); APP.migrateGoal(obj.settings); }
     return obj;
   };
 
@@ -136,25 +135,42 @@
     const w = EP.eventWindow(now); if (!w) return 0;
     return Math.max(0, (w.end - Math.max(now, w.start)) / 3600000);
   };
-  // Goals: Normal (Wave 100), Corrupted (Wave 500), Highest before event end. A corrupted save can't aim at the normal goal.
-  APP.GOALS = { normal100: { run: 'normal', wave: 100, label: 'Normal (Wave 100)' }, corrupt500: { run: 'corrupted', wave: 500, label: 'Corrupted (Wave 500)' },
-    highest: { run: 'corrupted', wave: 1e9, highest: true, label: 'Highest before event end' } };
+  // Goals (2.7.1): Max rewards, every reward up to corrupted W500 as soon as possible (the worker aims lower when W500 doesn't
+  // come with spare time, and once W500 is reached it carries on as Highest, see goalSpec), and Highest wave before event
+  // end. The goals before 2.7.1 (Normal W100, Corrupted W500) become Max rewards in saves and codes; they still work for
+  // the test scripts, but the page doesn't offer them.
+  APP.GOALS = { max: { run: 'corrupted', wave: 500, max: true, label: 'Max rewards (recommended)' },
+    highest: { run: 'corrupted', wave: 1e9, highest: true, label: 'Highest wave before event end' },
+    normal100: { run: 'normal', wave: 100, label: 'Normal (Wave 100)' }, corrupt500: { run: 'corrupted', wave: 500, label: 'Corrupted (Wave 500)' } };
+  APP.GOAL_KEYS = ['max', 'highest'];
+  APP.migrateGoal = function (st) {
+    if (!APP.GOAL_KEYS.includes(st.goal)) st.goal = 'max';
+    delete st.goalRun; delete st.goalWave;
+  };
   APP.fixGoal = function (S) {
     if (S.save.run === 'corrupted' && S.settings.goal === 'normal100') { S.settings.goal = 'corrupt500'; }
   };
-  APP.goalSpec = S => APP.GOALS[S.settings.goal] || APP.GOALS.normal100;
+  // Max rewards with every reward earned (corrupted W500) plans as Highest by itself; the setting stays Max rewards for the next event
+  APP.goalSpec = S => { const g = APP.GOALS[S.settings.goal] || APP.GOALS.max;
+    return g.max && S.save.run === 'corrupted' && (S.save.bestWave || 1) >= g.wave ? Object.assign({}, APP.GOALS.highest, { fromMax: true }) : g; };
+  APP.goalKey = S => (APP.goalSpec(S).fromMax ? 'max>' : '') + S.settings.goal;   // what a plan is for: the setting, and whether Max rewards is past W500
+  // Minimum needs a reward to aim at. With Highest, chosen or after Max rewards has them all, it spends the gem bars already
+  // held and no more gems. The worker sees a gem limit of those bars and no gems, and reward gems stay gems (gemBarsOnly).
+  APP.barsOnly = S => !!APP.goalSpec(S).highest && S.settings.gems === 'min';
   APP.plannerInput = function (S, now) {
     const st = S.settings;
     if (EP.data.core) EP.setFightRules(!!st.oldFight);   // same rules on the page as in the worker
-    const share = Math.min(1, Math.max(0, (+st.liveHours || 0) / 24));
+    const share = Math.min(1, Math.max(0, (+st.liveHours || 0) / 24)), bars = APP.barsOnly(S);
     return {
       hold: S.setupDone && EP.unplacedBoonPicks(S.save) > 0,
-      state: S.save, wallet: S.wallet, hoursLeft: APP.hoursLeft(S, now),
+      state: S.save, wallet: bars ? Object.assign({}, S.wallet, { gems: 0 }) : S.wallet, hoursLeft: APP.hoursLeft(S, now),
       goal: Object.assign({}, APP.goalSpec(S)),
-      settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), awayH: Math.max(0, Math.min(24, st.awayH == null ? APP.DAY_AWAY : +st.awayH || 0)), gems: st.gems, gemCustom: Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
+      settings: { share, checkInH: Math.max(0.5, +st.checkInH || 6), awayH: Math.max(0, Math.min(24, st.awayH == null ? APP.DAY_AWAY : +st.awayH || 0)),
+        gems: bars ? 'custom' : st.gems, gemCustom: bars ? ((S.wallet.bars && S.wallet.bars.gem) || 0) * EP.data.gems.gemsPerBar : Math.max(0, +st.gemCustom || 0), manualCatch: st.catchByHand ? share : 0,
         manualMine: st.tapNodes !== false ? share * ((EP.data.refining && EP.data.refining.manualTap) || 0.5) : 0,   // taps on nodes Auto Mine skipped, live hours only
         offlineCapH: st.founder ? 24 : 12,   // offline progress stops after this long away (founders 24 h)
         oldFight: !!st.oldFight,   // Settings 'Fight rules': Old = the fights of 2.6.0 (core.fightRules.old)
+        ...(bars ? { gemBarsOnly: true } : {}),
         ...APP.snowPlan(APP.goalSpec(S), st.snowOrder) }
     };
   };
@@ -166,7 +182,8 @@
   APP.buildText = save => { const s = sorted(save); RANKS.forEach(k => { s[k] = sorted(save[k], true); }); return JSON.stringify(sorted(s)); };
   APP.planKeys = function (input) {
     const b = APP.buildText(input.state) + '|' + !!input.settings.oldFight, st = sorted(input.settings);
-    const rank = Object.assign({}, st); delete rank.gemCustom; delete rank.snowAuto; rank.gems = st.gems === 'none' ? 'none' : 'some';
+    const rank = Object.assign({}, st); delete rank.gemCustom; delete rank.snowAuto; delete rank.snowBest; rank.gems = st.gems === 'none' ? 'none' : 'some';
+    rank.gemCraft = !!(EP.gemCraftFirst && EP.gemCraftFirst(input.state, EP.gemsWaiting(input)));   // the one way gems and the wallet change the ranking
     if (st.gems !== 'custom') delete st.gemCustom;
     return { mc: b, rank: b + JSON.stringify([rank, input.goal.run]), fc: b + JSON.stringify([st, sorted(input.goal), sorted(input.wallet, true), !!input.hold]) };
   };
@@ -174,14 +191,17 @@
   APP.planTol = h => Math.min(1, h * 0.05);
   APP.hash = function (t) { let a = 0xdeadbeef, b = 0x41c6ce57; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
     a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909); return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36); };
-  // Snowflake plan. 'auto' (default) picks by goal: a wave goal is reached soonest by value-first spending; for Highest
-  // before event end, passives first (skipping ranks that won't earn their cost back within half the time left) ends
-  // higher. The cut shrinks with the time left, so near the end snowflakes go to combat. The worker falls back to
-  // value-first if passives first would miss W500 (snowAuto). 'value' and 'passives' are the manual overrides.
+  // Snowflake plan. 'auto' (default) picks by goal. For a wave goal it is Fastest ('value' with snowBest): the worker
+  // forecasts spending by value and passives first, and keeps whichever reaches the goal first (or, if neither gets there
+  // without gems, the one needing fewer gems with Minimum or getting further with None). For Highest before event
+  // end, passives first (skipping ranks that won't earn their cost back within half the time left) usually ends higher;
+  // the worker falls back to value-first if passives first would reach fewer rewards (snowAuto). The cut shrinks with the
+  // time left, so near the end snowflakes go to combat. 'value' (Fastest) and 'passives' are the manual choices; with
+  // Highest, 'value' spends by value only.
   APP.snowPlan = function (goal, order) {
     if (order === 'passives') return { snowOrder: 'passives', snowCut: 0.25 };
-    if (order === 'value') return { snowOrder: 'value' };
-    return goal && goal.highest ? { snowOrder: 'passives', snowCut: 0.5, snowAuto: true } : { snowOrder: 'value', snowAuto: true };
+    if (goal && goal.highest) return order === 'value' ? { snowOrder: 'value' } : { snowOrder: 'passives', snowCut: 0.5, snowAuto: true };
+    return order === 'value' ? { snowOrder: 'value', snowBest: true } : { snowOrder: 'value', snowBest: true, snowAuto: true };
   };
   // Saves and codes from before Automatic existed: 'value' was simply the default, so it becomes Automatic.
   APP.migrateSnow = function (st) { if (!st.snowV2) { if (st.snowOrder !== 'passives') st.snowOrder = 'auto'; st.snowV2 = true; } };

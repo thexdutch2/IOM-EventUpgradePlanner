@@ -6,6 +6,32 @@
   const APP = g.APP = g.APP || {};
   APP.CHANGELOG = [
     {
+      version: '2.7.1',
+      date: '2026-12-18',
+      items: {
+        new: [],
+        improved: [
+          { text: 'Combined "Normal W100" and "Corrupted W500" into a single goal, "Max Rewards".', guide: 'goal', link: 'How the goals work' },
+          'Gems set to Minimum was reworked to line up with the updated goal settings.',
+          'Snowflakes on Automatic was rebalanced for the updated goal settings: the forecast compares both ways to spend them and keeps the better one for your goal.',
+          'Reward times on the forecast were reworked to match the updated goal settings.',
+          'Forecasts are fine-tuned for later waves. Goal times can move later, and some upgrades may change places in Upgrade Priority.',
+          'The forecast warns you when a reward would be cutting it close.',
+          { text: 'Min/Max Wave Reach shows two bars: where a single run can end, and your best wave in 24 hours of play. The 48h and 72h figures are in Wave Reach details.', guide: 'reach', link: 'How to read the bars' },
+          'Check in now lets you update pet levels if a pet isn\'t purchased or at max level yet.',
+          'Check in skips anything you\'ve already maxed.',
+          'Updated the guide, with new topics for your stats, Undo, appearance and moving your build.'
+        ],
+        fixed: [
+          'Fixed an issue where certain build combinations caused the gems required to max all gem upgrades to be incorrect.',
+          'Spending gems now suggests Auto Gem Bar Refining earlier, based on your configured gem setting.',
+          'Fixed the priority weight of the gem upgrade Unlock a Boon when all boons were already maxed.',
+          'Mobile devices: resolved an issue where going back during Check in could change the button to Done.',
+          'Undo now brings your build back after loading the example save or a planner code during setup.'
+        ]
+      }
+    },
+    {
       version: '2.7.0',
       date: '2026-12-16',
       items: {
